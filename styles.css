@@ -1,0 +1,247 @@
+:root {
+  --hk-cream: #FBF4E4;
+  --hk-parchment: #F3E5C8;
+  --hk-paper: #FFFBF2;
+  --hk-ink: #2C1D14;
+  --hk-muted: #6E5544;
+  --hk-red: #A62B22;
+  --hk-red-dark: #7D1D17;
+  --hk-jade: #1F5B3C;
+  --hk-jade-light: #2E7A52;
+  --hk-gold: #C8922E;
+  --hk-gold-soft: #F3DFB1;
+  --hk-wood: #5A3A24;
+  --hk-border: #D8C19B;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  font-family: "PingFang HK", "Hiragino Sans GB", "Microsoft JhengHei", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--hk-ink);
+  background-color: #EFE0C1;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+.font-heritage {
+  font-family: Georgia, "Noto Serif TC", "Songti TC", "Times New Roman", serif;
+  letter-spacing: 0.01em;
+}
+
+/* Vintage Old Hong Kong Layered Background */
+.hk-bg-layer {
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  background-image: url("../images/bg_old_hk_hero.webp");
+  background-size: cover;
+  background-position: center;
+  filter: sepia(0.28) saturate(0.85) brightness(0.95);
+  opacity: 0.22;
+  pointer-events: none;
+}
+
+.hk-bg-wash {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(circle at 18% 12%, rgba(255, 248, 228, 0.88) 0%, rgba(243, 229, 200, 0.84) 55%, rgba(226, 204, 168, 0.90) 100%);
+  pointer-events: none;
+}
+
+/* Vintage Hong Kong Signboard & Plaque Styling */
+.hk-plaque {
+  background: linear-gradient(180deg, #FFFDF7 0%, #FAF0DA 100%);
+  border: 2px solid var(--hk-border);
+  box-shadow:
+    0 10px 28px rgba(68, 42, 22, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.hk-sign-red {
+  background: linear-gradient(180deg, #B53127 0%, #8E221A 100%);
+  border: 2px solid #D9A94E;
+  color: #FFF9EB;
+  box-shadow: 0 4px 12px rgba(125, 29, 23, 0.26);
+}
+
+.hk-sign-jade {
+  background: linear-gradient(180deg, #256A46 0%, #1A4E33 100%);
+  border: 2px solid #C89B45;
+  color: #FFF9EB;
+  box-shadow: 0 4px 12px rgba(26, 78, 51, 0.24);
+}
+
+/* Vintage Frame for Round Pictures */
+.hk-picture-frame {
+  position: relative;
+  background: #3A2518;
+  padding: 6px;
+  border-radius: 16px;
+  border: 2px solid #C8963E;
+  box-shadow: 0 10px 24px rgba(56, 33, 16, 0.22);
+}
+
+.hk-picture-frame::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 12px;
+  border: 1px solid rgba(243, 217, 159, 0.45);
+  pointer-events: none;
+}
+
+/* Tactile Wooden / Vintage Ticket Word Tiles */
+.word-tile {
+  user-select: none;
+  cursor: pointer;
+  background: linear-gradient(180deg, #FFFDF8 0%, #F6E9CE 100%);
+  border: 2px solid #C7A46B;
+  border-bottom-width: 4px;
+  border-bottom-color: #9E7B43;
+  color: #2C1D14;
+  font-weight: 700;
+  border-radius: 12px;
+  padding: 9px 15px;
+  font-size: 16px;
+  line-height: 1.25;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+  box-shadow: 0 3px 6px rgba(68, 42, 22, 0.10);
+}
+
+.word-tile:hover {
+  transform: translateY(-2px);
+  background: linear-gradient(180deg, #FFFFFF 0%, #FBF0D7 100%);
+  border-color: #B47E2B;
+  box-shadow: 0 6px 12px rgba(68, 42, 22, 0.16);
+}
+
+.word-tile:active {
+  transform: translateY(1px);
+  border-bottom-width: 2px;
+}
+
+.word-tile.placed {
+  background: linear-gradient(180deg, #FFF7E2 0%, #F5DDA7 100%);
+  border-color: #B87B22;
+  border-bottom-color: #8A5812;
+  color: #2B190E;
+}
+
+.word-tile.correct-tile {
+  background: linear-gradient(180deg, #E8F7EE 0%, #C6EBD5 100%);
+  border-color: #256A46;
+  border-bottom-color: #194B30;
+  color: #133B25;
+}
+
+.word-tile.wrong-tile {
+  background: linear-gradient(180deg, #FDECEB 0%, #F9CBC7 100%);
+  border-color: #B53127;
+  border-bottom-color: #841E17;
+  color: #6B1610;
+}
+
+.word-tile.hint-locked {
+  background: linear-gradient(180deg, #EDF7F1 0%, #D4EFE0 100%);
+  border-color: #2E7A52;
+  border-bottom-color: #1F5B3C;
+}
+
+.answer-tray {
+  min-height: 76px;
+  background: linear-gradient(180deg, #F5E8CE 0%, #EFE0BE 100%);
+  border: 2px dashed #B99762;
+  border-radius: 14px;
+  box-shadow: inset 0 2px 6px rgba(82, 54, 28, 0.10);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.answer-tray.drag-over {
+  border-color: var(--hk-jade);
+  background: #E9F3EC;
+}
+
+.answer-tray.tray-correct {
+  border-style: solid;
+  border-color: var(--hk-jade);
+  background: linear-gradient(180deg, #EDF8F1 0%, #DFF1E6 100%);
+}
+
+.answer-tray.tray-wrong {
+  border-style: solid;
+  border-color: var(--hk-red);
+  animation: shake 0.36s ease;
+}
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+@keyframes popIn {
+  0% { transform: scale(0.86); opacity: 0; }
+  70% { transform: scale(1.04); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.animate-pop {
+  animation: popIn 0.22s ease-out both;
+}
+
+@keyframes floatSoft {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+
+.animate-float {
+  animation: floatSoft 3.2s ease-in-out infinite;
+}
+
+/* Custom subtle scrollbar for 40-player column */
+.hk-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.hk-scroll::-webkit-scrollbar-track {
+  background: rgba(180, 148, 102, 0.16);
+  border-radius: 99px;
+}
+
+.hk-scroll::-webkit-scrollbar-thumb {
+  background: rgba(140, 99, 54, 0.42);
+  border-radius: 99px;
+}
+
+.hk-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(140, 99, 54, 0.65);
+}
+
+.player-row-flash {
+  animation: scoreFlash 0.9s ease;
+}
+
+@keyframes scoreFlash {
+  0% { background-color: rgba(200, 146, 46, 0.32); }
+  100% { background-color: transparent; }
+}
+
+/* Confetti overlay canvas */
+#confettiCanvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 60;
+}
