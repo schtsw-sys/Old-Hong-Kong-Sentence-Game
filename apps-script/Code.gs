@@ -273,6 +273,7 @@ function handleJoin_(payload) {
         ok: true,
         resumed: true,
         sessionId: sessionId,
+        serverTime: nowIso,
         player: resumedPlayer,
         leaderboard: readLeaderboard_(sessionId)
       };
@@ -306,6 +307,7 @@ function handleJoin_(payload) {
     ok: true,
     resumed: false,
     sessionId: sessionId,
+    serverTime: nowIso,
     player: rowToPublicPlayer_(newRow, true),
     leaderboard: readLeaderboard_(sessionId)
   };
@@ -368,6 +370,7 @@ function handleSubmit_(payload) {
     };
   }
 
+  const nowIso = new Date().toISOString();
   const completedList = parseCompletedQuestions_(row[5]);
   if (completedList.indexOf(questionId) !== -1) {
     // Idempotent duplicate submission protection: never double-add points
@@ -375,6 +378,7 @@ function handleSubmit_(payload) {
       ok: true,
       duplicate: true,
       sessionId: sessionId,
+      serverTime: nowIso,
       player: rowToPublicPlayer_(row, true),
       leaderboard: readLeaderboard_(sessionId)
     };
@@ -386,7 +390,6 @@ function handleSubmit_(payload) {
   const newScore = (Number(row[3]) || 0) + pointsEarned;
   const newQuestionsCompleted = completedList.length;
   const newFirstTryCount = (Number(row[6]) || 0) + (firstTry ? 1 : 0);
-  const nowIso = new Date().toISOString();
   const isFinished = newQuestionsCompleted >= CONFIG.TOTAL_QUESTIONS;
   const newStatus = isFinished ? "finished" : "playing";
   const finishedAt = isFinished ? (row[10] || nowIso) : "";
@@ -412,6 +415,7 @@ function handleSubmit_(payload) {
     ok: true,
     duplicate: false,
     sessionId: sessionId,
+    serverTime: nowIso,
     player: rowToPublicPlayer_(updatedRow, true),
     leaderboard: readLeaderboard_(sessionId)
   };
@@ -437,6 +441,7 @@ function handleTeacherReset_(payload) {
   }
 
   const scope = String(payload.scope || "all").toLowerCase();
+  const nowIso = new Date().toISOString();
   if (scope === "seat") {
     const seatNum = parseInt(payload.playerNumber, 10);
     if (!isValidPlayerNumber_(seatNum)) {
@@ -449,6 +454,7 @@ function handleTeacherReset_(payload) {
       scope: "seat",
       releasedSeat: seatNum,
       sessionId: sessionId,
+      serverTime: nowIso,
       leaderboard: readLeaderboard_(sessionId)
     };
   }
@@ -458,6 +464,7 @@ function handleTeacherReset_(payload) {
     ok: true,
     scope: "all",
     sessionId: newSessionId,
+    serverTime: nowIso,
     leaderboard: []
   };
 }
@@ -491,6 +498,10 @@ function ensureSheets_() {
       blankRows.push([i, "", "", 0, 0, "", 0, "", "", "", ""]);
     }
     scores.getRange(2, 1, CONFIG.MAX_PLAYERS, SCORES_HEADERS.length).setValues(blankRows);
+  }
+  const completedCol = scores.getRange(2, 6, CONFIG.MAX_PLAYERS, 1);
+  if (typeof completedCol.setNumberFormat === "function") {
+    completedCol.setNumberFormat("@");
   }
 
   let history = ss.getSheetByName(CONFIG.HISTORY_SHEET);

@@ -11,9 +11,11 @@
   const MAX_PLAYERS = CFG.MAX_PLAYERS || 40;
   const POLL_INTERVAL_MS = CFG.POLL_INTERVAL_MS || 5000;
   const STORAGE_KEY_PREFIX = "old_hk_seat_token_v2_";
+  const STREAK_KEY_PREFIX = "old_hk_seat_streak_v2_";
 
   const state = {
     phase: "lobby", // "lobby" | "playing" | "leaderboard"
+    spectatorMode: false, // true when teacher opens "Watch Live Board" without occupying a seat
     sessionId: "",
     mySeat: null,
     clientToken: "",
@@ -24,7 +26,7 @@
     hintsUsed: 0,
     roundLocked: false,
     savingQuestion: false,
-    pendingSubmission: null, // held if network error occurs so student can retry without losing score
+    pendingSubmission: null,
     completedQuestionIds: new Set(),
     tiles: [],
     placedIds: [],
@@ -36,18 +38,17 @@
     leaderboard: [], // ONLY genuine participating players returned by Google Sheets
     lastSyncOk: false,
     lastSyncTime: null,
+    lastServerTime: "", // monotonic ISO timestamp guard against out-of-order responses
+    syncGeneration: 0,  // increments on every mutation (join/submit/reset) to discard stale polls
     pollTimer: null,
     inFlightPoll: false,
     sessionChangedDetected: false,
-    flashMap: new Map() // playerNumber -> { delta, until }
+    flashMap: new Map()
   };
 
   const $ = (id) => document.getElementById(id);
 
-  // ==================== CLIENT TOKEN MANAGEMENT ====================
-  // Each device stores a unique per-(sessionId, playerNumber) token so:
-  // 1. Refreshing the browser lets the SAME student safely resume their seat.
-  // 2. Another device entering the same number has a different token and is blocked by Apps Script.
+  // ==================== CLIENT TOKEN & STREAK STORAGE ====================
   function generateToken() {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
       return window.crypto.randomUUID();
@@ -55,10 +56,20 @@
     return "tk_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 14);
   }
 
+  function hasSavedSeatToken(sessionId, playerNumber) {
+    if (!sessionId) return false;
+    try {
+      const val = localStorage.getItem(`${STORAGE_KEY_PREFIX}${sessionId}_${playerNumber}`);
+      return Boolean(val && val.length >= 8);
+    } catch (_) {
+      return false;
+    }
+  }
+
   function getOrCreateSeatToken(sessionId, playerNumber) {
     const key = `${STORAGE_KEY_PREFIX}${sessionId || "default"}_${playerNumber}`;
     try {
-      let existing = localStorage.getItem(key);
+      const existing = localStorage.getItem(key);
       if (existing && existing.length >= 8) return existing;
       const fresh = generateToken();
       localStorage.setItem(key, fresh);
@@ -68,7 +79,29 @@
     }
   }
 
-  // ==================== POLLING & LEADERBOARD SYNC ====================
+  function loadSavedStreak(sessionId, playerNumber) {
+    try {
+      const v = parseInt(localStorage.getItem(`${STREAK_KEY_PREFIX}${sessionId}_${playerNumber}`), 10);
+      return isNaN(v) || v < 0 ? 0 : v;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function saveStreak(sessionId, playerNumber, streak) {
+    if (!sessionId || !playerNumber) return;
+    try {
+      localStorage.setItem(`${STREAK_KEY_PREFIX}${sessionId}_${playerNumber}`, String(streak));
+    } catch (_) {}
+  }
+
+  function formatClock(ts) {
+    const d = ts ? new Date(ts) : new Date();
+    const pad = (n) => (n < 10 ? "0" : "") + n;
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  // ==================== POLLING & RACE-FREE LEADERBOARD SYNC ====================
   function startPolling() {
     stopPolling();
     pollLeaderboardOnce();
@@ -89,6 +122,7 @@
       return;
     }
 
+    const genAtStart = state.syncGeneration;
     state.inFlightPoll = true;
     try {
       const res = await API.getLeaderboard();
@@ -96,7 +130,17 @@
         throw new Error((res && res.error) || "Unable to fetch classroom leaderboard.");
       }
 
-      handleServerLeaderboardSnapshot(res.sessionId, res.players || []);
+      // Discard stale poll if a newer join/submit/reset completed while this GET was in flight
+      if (genAtStart !== state.syncGeneration) {
+        return;
+      }
+
+      // Discard out-of-order snapshot if serverTime is strictly older than our last applied snapshot
+      if (res.serverTime && state.lastServerTime && res.serverTime < state.lastServerTime) {
+        return;
+      }
+
+      handleServerLeaderboardSnapshot(res.sessionId, res.players || [], res.serverTime);
       state.lastSyncOk = true;
       state.lastSyncTime = Date.now();
       updateLobbyConnectionUI(
@@ -113,10 +157,15 @@
     }
   }
 
-  function handleServerLeaderboardSnapshot(serverSessionId, players) {
-    // Detect if teacher reset the session while student is playing or viewing leaderboard
+  function handleServerLeaderboardSnapshot(serverSessionId, players, serverTime) {
+    if (serverTime && (!state.lastServerTime || serverTime > state.lastServerTime)) {
+      state.lastServerTime = serverTime;
+    }
+
+    // Detect if teacher reset the session while student is playing or viewing final leaderboard
     if (
       state.phase !== "lobby" &&
+      !state.spectatorMode &&
       state.sessionId &&
       serverSessionId &&
       serverSessionId !== state.sessionId
@@ -125,7 +174,7 @@
       $("sessionResetBanner").classList.remove("hidden");
     }
 
-    if (state.phase === "lobby" || !state.sessionId) {
+    if (state.phase === "lobby" || state.spectatorMode || !state.sessionId) {
       state.sessionId = serverSessionId || state.sessionId;
     }
 
@@ -135,29 +184,35 @@
     (players || []).forEach((p) => {
       const prev = prevScores.get(p.playerNumber);
       if (typeof prev === "number" && p.score > prev) {
-        state.flashMap.set(p.playerNumber, { delta: p.score - prev, until: now + 1800 });
+        state.flashMap.set(p.playerNumber, { delta: p.score - prev, until: now + 2200 });
       }
     });
 
     state.leaderboard = (players || []).slice();
 
-    // Sync local HUD with canonical server score if present
-    if (state.mySeat) {
+    // Sync local HUD with canonical server score (only when no local save is pending)
+    if (state.mySeat && !state.pendingSubmission && !state.savingQuestion) {
       const me = state.leaderboard.find((p) => p.playerNumber === state.mySeat);
-      if (me && !state.pendingSubmission) {
-        state.myScore = me.score;
-        state.myFirstTryCount = me.firstTryCount;
+      if (me) {
+        // Never regress locally confirmed score if a server mirror lagged
+        if (me.score >= state.myScore) {
+          state.myScore = me.score;
+          state.myFirstTryCount = me.firstTryCount;
+        }
       }
     }
 
+    state.lastSyncTime = Date.now();
     renderLobbyTakenSeats();
+    renderSeatPickerGrid();
+
     if (state.phase === "playing") {
       updateHud();
       renderPlayersColumn();
     } else if (state.phase === "leaderboard") {
       renderLeaderboardScreen();
     }
-    updateSyncStatusText("Live • 5s sync");
+    updateSyncStatusText(`Synced ${formatClock(state.lastSyncTime)}`);
   }
 
   function updateLobbyConnectionUI(status, text) {
@@ -184,22 +239,66 @@
   function updateSyncStatusText(label) {
     const el = $("colSyncStatus");
     if (el) el.textContent = label;
+    const lbEl = $("lbLastSyncLabel");
+    if (lbEl) lbEl.textContent = label;
   }
 
   function renderLobbyTakenSeats() {
     const wrap = $("lobbyTakenWrap");
     const list = $("lobbyTakenList");
+    const summary = $("lobbyTakenSummary");
     if (!wrap || !list) return;
     if (!state.leaderboard.length) {
       wrap.classList.add("hidden");
       return;
     }
-    const nums = state.leaderboard
-      .map((p) => p.playerNumber)
-      .sort((a, b) => a - b)
-      .map((n) => `Player ${n}`);
-    list.textContent = nums.join(", ");
+    const ranked = getRankedPlayers();
+    const doneCount = ranked.filter((p) => p.finished || p.questionsCompleted >= QUESTIONS.length).length;
+    if (summary) {
+      summary.textContent = `${ranked.length} joined • ${doneCount} finished`;
+    }
+    list.innerHTML = ranked.map((p, idx) => `
+      <span class="inline-flex items-center gap-1.5 rounded-lg border border-[#D8BE94] bg-[#FFFDF8] px-2 py-1 text-xs font-bold text-[#2C1D14] tabular-nums">
+        <span class="text-[#8A5812]">#${idx + 1}</span>
+        <span>${p.name}</span>
+        <span class="text-[#1F5B3C]">${p.score} pts</span>
+        <span class="text-[11px] font-normal text-[#7A614E]">(${p.finished ? "10/10 ✓" : `Q${p.questionsCompleted}/10`})</span>
+      </span>
+    `).join("");
     wrap.classList.remove("hidden");
+  }
+
+  function renderSeatPickerGrid() {
+    const grid = $("seatPickerGrid");
+    if (!grid) return;
+    const selectedVal = parseInt($("inputPlayerNumber").value, 10) || 0;
+    const activeMap = new Map(state.leaderboard.map((p) => [p.playerNumber, p]));
+
+    let html = "";
+    for (let n = 1; n <= MAX_PLAYERS; n++) {
+      const taken = activeMap.has(n);
+      const isMineSaved = taken && hasSavedSeatToken(state.sessionId, n);
+      const isSelected = selectedVal === n;
+
+      let cls = "rounded-lg border px-1 py-1.5 text-xs font-bold tabular-nums transition cursor-pointer ";
+      let title = `Select Player ${n}`;
+
+      if (isSelected) {
+        cls += "border-[#A62B22] bg-[#A62B22] text-white ring-2 ring-[#E2B256]";
+      } else if (isMineSaved) {
+        cls += "border-[#1F5B3C] bg-[#1F5B3C] text-[#FFF8E8] hover:brightness-110";
+        title = `Player ${n} — Your saved seat (click to resume)`;
+      } else if (taken) {
+        cls += "border-[#CBB697] bg-[#E3D5BE] text-[#7D6852] hover:bg-[#DAC7A9]";
+        const p = activeMap.get(n);
+        title = `Player ${n} is currently taken (${p.score} pts, Q${p.questionsCompleted}/10)`;
+      } else {
+        cls += "border-[#D8BE94] bg-[#FFFBF2] text-[#2C1D14] hover:border-[#A62B22] hover:bg-[#FFF2D6]";
+      }
+
+      html += `<button type="button" data-seat="${n}" title="${title}" class="${cls}">${n}</button>`;
+    }
+    grid.innerHTML = html;
   }
 
   function showLobbyError(msg) {
@@ -213,7 +312,7 @@
     box.classList.remove("hidden");
   }
 
-  // ==================== JOIN CLASSROOM ====================
+  // ==================== JOIN CLASSROOM / WATCH LIVE BOARD ====================
   async function handleJoinSubmit(e) {
     e.preventDefault();
     showLobbyError("");
@@ -236,7 +335,6 @@
     btn.textContent = "Joining Classroom...";
 
     try {
-      // Ensure we have current sessionId first so our localStorage token is scoped to this session
       if (!state.sessionId) {
         const snap = await API.getLeaderboard();
         if (snap && snap.ok && snap.sessionId) {
@@ -256,12 +354,13 @@
         throw new Error((res && res.error) || "Could not join classroom session.");
       }
 
-      // Persist token under canonical sessionId returned by server
+      state.syncGeneration++;
       state.sessionId = res.sessionId;
       try {
         localStorage.setItem(`${STORAGE_KEY_PREFIX}${state.sessionId}_${num}`, token);
       } catch (_) {}
 
+      state.spectatorMode = false;
       state.mySeat = num;
       state.clientToken = token;
       state.sessionChangedDetected = false;
@@ -278,14 +377,15 @@
 
       state.myScore = player.score || 0;
       state.myFirstTryCount = player.firstTryCount || 0;
-      state.myStreak = 0;
+      state.myStreak = res.resumed ? loadSavedStreak(state.sessionId, num) : 0;
+      if (!res.resumed) saveStreak(state.sessionId, num, 0);
       state.completedQuestionIds = new Set(player.completedQuestionIds || []);
       state.gameStartTime = player.startedAt ? Date.parse(player.startedAt) || Date.now() : Date.now();
       state.finishedAt = player.finishedAt ? Date.parse(player.finishedAt) || null : null;
       state.pendingSubmission = null;
 
       if (Array.isArray(res.leaderboard)) {
-        handleServerLeaderboardSnapshot(res.sessionId, res.leaderboard);
+        handleServerLeaderboardSnapshot(res.sessionId, res.leaderboard, res.serverTime);
       }
 
       enterGameOrLeaderboard(player);
@@ -298,13 +398,30 @@
     }
   }
 
+  function openWatchLiveBoard() {
+    if (!API.isConfigured()) {
+      showLobbyError("Please configure your Google Apps Script Web App URL in js/config.js first.");
+      return;
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    state.spectatorMode = true;
+    state.mySeat = null;
+    state.phase = "leaderboard";
+    $("screenLobby").classList.add("hidden");
+    $("screenGame").classList.add("hidden");
+    $("screenLeaderboard").classList.remove("hidden");
+    $("btnReturnLobby").classList.remove("hidden");
+    $("btnReturnLobby").textContent = "Back to Lobby";
+    renderLeaderboardScreen();
+    pollLeaderboardOnce();
+  }
+
   function enterGameOrLeaderboard(player) {
     window.scrollTo({ top: 0, behavior: "smooth" });
     $("screenLobby").classList.add("hidden");
     $("btnReturnLobby").classList.remove("hidden");
-    $("btnMobilePlayers").classList.remove("hidden");
+    $("btnReturnLobby").textContent = "Leave Seat";
 
-    // If resuming a player who already finished all 10 questions in this session
     if (player.finished || state.completedQuestionIds.size >= QUESTIONS.length) {
       state.phase = "leaderboard";
       $("screenGame").classList.add("hidden");
@@ -313,7 +430,6 @@
       return;
     }
 
-    // Find the first unfinished question (0-based index)
     let startIdx = 0;
     for (let i = 0; i < QUESTIONS.length; i++) {
       if (!state.completedQuestionIds.has(QUESTIONS[i].id)) {
@@ -335,6 +451,7 @@
     window.scrollTo({ top: 0, behavior: "smooth" });
     stopConfetti();
     state.phase = "lobby";
+    state.spectatorMode = false;
     state.mySeat = null;
     state.clientToken = "";
     state.pendingSubmission = null;
@@ -344,8 +461,6 @@
     $("screenLeaderboard").classList.add("hidden");
     $("screenLobby").classList.remove("hidden");
     $("btnReturnLobby").classList.add("hidden");
-    $("btnMobilePlayers").classList.add("hidden");
-    closeMobileDrawer();
     pollLeaderboardOnce();
   }
 
@@ -664,6 +779,8 @@
       } else {
         state.myStreak = 0;
       }
+      saveStreak(state.sessionId, state.mySeat, state.myStreak);
+
       const streakBonus = state.myStreak >= 2 ? Math.min(30, (state.myStreak - 1) * 10) : 0;
       const earned = Math.max(25, basePts - state.hintsUsed * 10) + streakBonus;
 
@@ -681,7 +798,6 @@
       SFX.tramDing();
       renderTiles();
 
-      // Queue & automatically submit to Google Sheets
       state.pendingSubmission = {
         sessionId: state.sessionId,
         playerNumber: state.mySeat,
@@ -694,6 +810,7 @@
     } else {
       state.attempts++;
       state.myStreak = 0;
+      saveStreak(state.sessionId, state.mySeat, 0);
       tray.classList.remove("tray-wrong");
       void tray.offsetWidth;
       tray.classList.add("tray-wrong");
@@ -741,6 +858,9 @@
         throw new Error((res && res.error) || "Could not save score to Google Sheets.");
       }
 
+      // Bump syncGeneration so any older in-flight GET poll cannot overwrite this fresh result
+      state.syncGeneration++;
+
       const p = res.player;
       state.myScore = p.score;
       state.myFirstTryCount = p.firstTryCount;
@@ -749,7 +869,7 @@
       state.pendingSubmission = null;
 
       if (Array.isArray(res.leaderboard)) {
-        handleServerLeaderboardSnapshot(res.sessionId, res.leaderboard);
+        handleServerLeaderboardSnapshot(res.sessionId, res.leaderboard, res.serverTime);
       }
 
       statusText.className = "text-[#1F5B3C]";
@@ -784,7 +904,6 @@
     if (state.completedQuestionIds.size >= QUESTIONS.length) {
       state.phase = "leaderboard";
       window.scrollTo({ top: 0, behavior: "smooth" });
-      closeMobileDrawer();
       $("screenGame").classList.add("hidden");
       $("screenLeaderboard").classList.remove("hidden");
       renderLeaderboardScreen();
@@ -794,7 +913,6 @@
       return;
     }
 
-    // Advance to the next unfinished question
     let nextIdx = state.currentQ + 1;
     for (let i = 0; i < QUESTIONS.length; i++) {
       const idx = (state.currentQ + 1 + i) % QUESTIONS.length;
@@ -807,7 +925,7 @@
     SFX.click();
   }
 
-  // ==================== RENDER HUD & LIVE CLASSROOM COLUMN ====================
+  // ==================== RENDER HUD & ALWAYS-VISIBLE LIVE CLASSROOM COLUMN ====================
   function getRankedPlayers() {
     return state.leaderboard.slice().sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
@@ -833,6 +951,22 @@
     $("hudRank").textContent = `#${rankMap.get(state.mySeat) || 1}`;
     $("hudActivePlayers").textContent = activeCount;
     $("hudStreak").textContent = state.myStreak;
+
+    // Update compact top-3 live ticker for split-screen / phone views
+    const ticker = $("compactTickerLeaders");
+    if (ticker) {
+      const top3 = getRankedPlayers().slice(0, 3);
+      if (!top3.length) {
+        ticker.innerHTML = `<span class="text-[#7A614E]">Waiting for live scores...</span>`;
+      } else {
+        ticker.innerHTML = top3.map((p, idx) => {
+          const isMe = p.playerNumber === state.mySeat;
+          return `<span class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${isMe ? "bg-[#A62B22] text-white" : "bg-[#FFFDF8] border border-[#DFC9A4] text-[#2C1D14]"} tabular-nums">
+            #${idx + 1} ${p.name}: ${p.score}pt (${p.questionsCompleted}/10)
+          </span>`;
+        }).join("");
+      }
+    }
   }
 
   function renderPlayersColumn() {
@@ -844,11 +978,9 @@
 
     $("colActiveCount").textContent = activeCount;
     $("colFinishedCount").textContent = finishedCount;
-    $("mobileActiveBadge").textContent = activeCount;
     const pctDone = activeCount > 0 ? Math.round((finishedCount / activeCount) * 100) : 0;
     $("colOverallBar").style.width = `${pctDone}%`;
 
-    // Pinned "YOU" Summary Row
     const myRank = rankMap.get(state.mySeat) || 1;
     const myQDone = state.completedQuestionIds.size;
     const myPct = Math.round((myQDone / QUESTIONS.length) * 100);
@@ -869,7 +1001,6 @@
       </div>
     `;
 
-    // Build list: either genuine joined players only (default) OR all 40 seats (marking empty seats explicitly)
     let displayRows = [];
     if (state.showEmptySeats) {
       const byNum = new Map(activePlayers.map((p) => [p.playerNumber, p]));
@@ -961,7 +1092,7 @@
     listEl.scrollTop = scrollTop;
   }
 
-  // ==================== FINAL CLASSROOM LEADERBOARD (REAL PARTICIPANTS ONLY) ====================
+  // ==================== FINAL / LIVE PROJECTOR LEADERBOARD (REAL PARTICIPANTS ONLY) ====================
   function renderLeaderboardScreen() {
     const ranked = getRankedPlayers();
     const totalActive = ranked.length;
@@ -969,94 +1100,108 @@
     const avatars = [GAME_IMAGES.charAhMing, GAME_IMAGES.charTim, GAME_IMAGES.charMay];
 
     $("lbTotalCount").textContent = totalActive;
-    $("lbLiveBadge").textContent =
-      totalActive > 0 && totalFinished === totalActive
-        ? `All ${totalActive} Participating Students Finished!`
-        : `${totalFinished} of ${totalActive} Participating Students Finished • Live 5s Updates`;
 
-    $("lbLiveSubtext").textContent =
-      totalActive > 0 && totalFinished === totalActive
-        ? "Tim, May & Ah Ming applaud every time-traveler in the class!"
-        : "Leaderboard refreshes automatically every 5 seconds as remaining classmates finish.";
+    if (state.spectatorMode) {
+      $("lbLiveBadge").textContent = totalActive === 0
+        ? "Live Projector View • Waiting for Students to Join"
+        : `Live Projector View • ${totalActive} Joined • ${totalFinished} Finished`;
+      $("lbLiveSubtext").textContent = `Session: ${state.sessionId || "—"} • Refreshes automatically every 5 seconds.`;
+    } else {
+      $("lbLiveBadge").textContent =
+        totalActive > 0 && totalFinished === totalActive
+          ? `All ${totalActive} Participating Students Finished!`
+          : `${totalFinished} of ${totalActive} Participating Students Finished • Live 5s Updates`;
+      $("lbLiveSubtext").textContent =
+        totalActive > 0 && totalFinished === totalActive
+          ? "Tim, May & Ah Ming applaud every time-traveler in the class!"
+          : "Leaderboard refreshes automatically every 5 seconds as remaining classmates finish.";
+    }
 
-    // Podium renders ONLY real participating students (never fake placeholders)
     const podiumSlots = [
       { idx: 1, medal: "2nd Place", border: "border-[#9AA3AB]", bg: "bg-[#F8F9FA]", badge: "bg-[#7F8A93] text-white", height: "sm:min-h-[168px]" },
       { idx: 0, medal: "1st Place • Leader!", border: "border-[#D9A229]", bg: "bg-gradient-to-b from-[#FFF9E6] to-[#F9E7B6]", badge: "bg-[#C8922E] text-[#24150D]", height: "sm:min-h-[196px]" },
       { idx: 2, medal: "3rd Place", border: "border-[#B87442]", bg: "bg-[#FDF5EE]", badge: "bg-[#A86232] text-white", height: "sm:min-h-[154px]" }
     ].filter((s) => Boolean(ranked[s.idx]));
 
-    $("podiumGrid").innerHTML = podiumSlots.map((slot) => {
-      const p = ranked[slot.idx];
-      const isMe = p.playerNumber === state.mySeat;
-      const done = p.finished || p.questionsCompleted >= QUESTIONS.length;
-      return `
-        <div class="rounded-2xl border-2 ${slot.border} ${slot.bg} ${slot.height} p-4 flex flex-col items-center justify-center text-center shadow-sm">
-          <img src="${avatars[slot.idx]}" alt="Character" class="h-14 w-14 rounded-full border-2 ${slot.border} object-cover shadow mb-2" />
-          <span class="rounded-md px-2.5 py-0.5 text-xs font-bold ${slot.badge}">${slot.medal}</span>
-          <div class="mt-2 font-heritage text-lg font-bold text-[#2C1D14]">
-            ${p.name} ${isMe ? `<span class="text-xs font-sans rounded bg-[#A62B22] px-1.5 py-0.5 text-white align-middle">YOU</span>` : ""}
+    $("podiumGrid").innerHTML = podiumSlots.length
+      ? podiumSlots.map((slot) => {
+          const p = ranked[slot.idx];
+          const isMe = !state.spectatorMode && p.playerNumber === state.mySeat;
+          const done = p.finished || p.questionsCompleted >= QUESTIONS.length;
+          return `
+            <div class="rounded-2xl border-2 ${slot.border} ${slot.bg} ${slot.height} p-4 flex flex-col items-center justify-center text-center shadow-sm">
+              <img src="${avatars[slot.idx]}" alt="Character" class="h-14 w-14 rounded-full border-2 ${slot.border} object-cover shadow mb-2" />
+              <span class="rounded-md px-2.5 py-0.5 text-xs font-bold ${slot.badge}">${slot.medal}</span>
+              <div class="mt-2 font-heritage text-lg font-bold text-[#2C1D14]">
+                ${p.name} ${isMe ? `<span class="text-xs font-sans rounded bg-[#A62B22] px-1.5 py-0.5 text-white align-middle">YOU</span>` : ""}
+              </div>
+              <div class="mt-0.5 text-xl font-extrabold text-[#A62B22] tabular-nums">${p.score} pts</div>
+              <div class="text-xs text-[#6E5544]">${done ? "10 / 10 Questions Completed" : `Q${p.questionsCompleted} / 10 In Progress`}</div>
+            </div>
+          `;
+        }).join("")
+      : `<div class="sm:col-span-3 rounded-xl border border-dashed border-[#C7A46B] bg-[#FAF3E3] p-6 text-center text-sm text-[#6E5544]">No students have joined this session yet. Scores will appear here automatically as students join and answer questions!</div>`;
+
+    // Personal Summary Card (hidden in Teacher Watch Live Board mode)
+    const summaryEl = $("mySummaryCard");
+    if (state.spectatorMode) {
+      summaryEl.classList.add("hidden");
+    } else {
+      summaryEl.classList.remove("hidden");
+      const myRankIdx = ranked.findIndex((p) => p.playerNumber === state.mySeat);
+      const me = myRankIdx >= 0 ? ranked[myRankIdx] : {
+        playerNumber: state.mySeat,
+        name: `Player ${state.mySeat}`,
+        score: state.myScore,
+        firstTryCount: state.myFirstTryCount
+      };
+      const elapsedSec = Math.max(1, Math.round(((state.finishedAt || Date.now()) - state.gameStartTime) / 1000));
+      const mins = Math.floor(elapsedSec / 60);
+      const secs = elapsedSec % 60;
+
+      summaryEl.innerHTML = `
+        <div class="flex items-center gap-3">
+          <img src="${GAME_IMAGES.charAhMing}" alt="Ah Ming" class="h-14 w-14 rounded-full border-2 border-[#A62B22] object-cover" />
+          <div>
+            <div class="text-xs font-bold uppercase tracking-wider text-[#8A5812]">Your Final Result</div>
+            <div class="font-heritage text-lg sm:text-xl font-bold text-[#2C1D14]">
+              ${me.name} is ranked <span class="text-[#A62B22]">#${myRankIdx >= 0 ? myRankIdx + 1 : 1}</span> out of ${Math.max(1, totalActive)} participating ${totalActive === 1 ? "student" : "students"}!
+            </div>
           </div>
-          <div class="mt-0.5 text-xl font-extrabold text-[#A62B22] tabular-nums">${p.score} pts</div>
-          <div class="text-xs text-[#6E5544]">${done ? "10 / 10 Questions Completed" : `Q${p.questionsCompleted} / 10 In Progress`}</div>
+        </div>
+        <div class="flex flex-wrap gap-3 text-xs sm:text-sm font-bold tabular-nums">
+          <div class="rounded-lg border border-[#D8BE94] bg-white px-3 py-1.5 text-[#A62B22]">Score: ${me.score} pts</div>
+          <div class="rounded-lg border border-[#D8BE94] bg-white px-3 py-1.5 text-[#1F5B3C]">First-Try: ${me.firstTryCount}/10</div>
+          <div class="rounded-lg border border-[#D8BE94] bg-white px-3 py-1.5 text-[#5A3A24]">Time: ${mins}m ${secs}s</div>
         </div>
       `;
-    }).join("");
+    }
 
-    // Personal Summary Card
-    const myRankIdx = ranked.findIndex((p) => p.playerNumber === state.mySeat);
-    const me = myRankIdx >= 0 ? ranked[myRankIdx] : {
-      playerNumber: state.mySeat,
-      name: `Player ${state.mySeat}`,
-      score: state.myScore,
-      firstTryCount: state.myFirstTryCount
-    };
-    const elapsedSec = Math.max(1, Math.round(((state.finishedAt || Date.now()) - state.gameStartTime) / 1000));
-    const mins = Math.floor(elapsedSec / 60);
-    const secs = elapsedSec % 60;
+    $("lbTableBody").innerHTML = ranked.length
+      ? ranked.map((p, i) => {
+          const rank = i + 1;
+          const isMe = !state.spectatorMode && p.playerNumber === state.mySeat;
+          const medalIcon = rank === 1 ? "🥇" : rank === 2 ? "🥈" : rank === 3 ? "🥉" : `#${rank}`;
+          const done = p.finished || p.questionsCompleted >= QUESTIONS.length;
+          return `
+            <tr class="${isMe ? "bg-[#FFF3D1] font-bold" : "hover:bg-[#FAF3E3]"}">
+              <td class="px-3 py-2.5 tabular-nums font-bold text-[#5A3A24]">${medalIcon}</td>
+              <td class="px-3 py-2.5 text-[#2C1D14]">
+                ${p.name}
+                ${isMe ? `<span class="ml-1.5 rounded bg-[#A62B22] px-1.5 py-0.5 text-[10px] font-bold text-white">YOU</span>` : ""}
+              </td>
+              <td class="px-3 py-2.5">
+                ${done
+                  ? `<span class="inline-flex items-center rounded-md bg-[#E7F4EC] px-2 py-0.5 text-xs font-semibold text-[#1F5B3C]">10 / 10 ✓</span>`
+                  : `<span class="inline-flex items-center rounded-md bg-[#F6E9CE] px-2 py-0.5 text-xs font-semibold text-[#8A5812]">Q${p.questionsCompleted} / 10 Playing</span>`
+                }
+              </td>
+              <td class="px-3 py-2.5 text-right font-extrabold tabular-nums ${isMe ? "text-[#A62B22]" : "text-[#2C1D14]"}">${p.score} pts</td>
+            </tr>
+          `;
+        }).join("")
+      : `<tr><td colspan="4" class="px-4 py-6 text-center text-xs text-[#7A614E]">No participating students in this session yet.</td></tr>`;
 
-    $("mySummaryCard").innerHTML = `
-      <div class="flex items-center gap-3">
-        <img src="${GAME_IMAGES.charAhMing}" alt="Ah Ming" class="h-14 w-14 rounded-full border-2 border-[#A62B22] object-cover" />
-        <div>
-          <div class="text-xs font-bold uppercase tracking-wider text-[#8A5812]">Your Final Result</div>
-          <div class="font-heritage text-lg sm:text-xl font-bold text-[#2C1D14]">
-            ${me.name} is ranked <span class="text-[#A62B22]">#${myRankIdx >= 0 ? myRankIdx + 1 : 1}</span> out of ${Math.max(1, totalActive)} participating ${totalActive === 1 ? "student" : "students"}!
-          </div>
-        </div>
-      </div>
-      <div class="flex flex-wrap gap-3 text-xs sm:text-sm font-bold tabular-nums">
-        <div class="rounded-lg border border-[#D8BE94] bg-white px-3 py-1.5 text-[#A62B22]">Score: ${me.score} pts</div>
-        <div class="rounded-lg border border-[#D8BE94] bg-white px-3 py-1.5 text-[#1F5B3C]">First-Try: ${me.firstTryCount}/10</div>
-        <div class="rounded-lg border border-[#D8BE94] bg-white px-3 py-1.5 text-[#5A3A24]">Time: ${mins}m ${secs}s</div>
-      </div>
-    `;
-
-    // Participating Students Standings Table (ZERO fake players)
-    $("lbTableBody").innerHTML = ranked.map((p, i) => {
-      const rank = i + 1;
-      const isMe = p.playerNumber === state.mySeat;
-      const medalIcon = rank === 1 ? "🥇" : rank === 2 ? "🥈" : rank === 3 ? "🥉" : `#${rank}`;
-      const done = p.finished || p.questionsCompleted >= QUESTIONS.length;
-      return `
-        <tr class="${isMe ? "bg-[#FFF3D1] font-bold" : "hover:bg-[#FAF3E3]"}">
-          <td class="px-3 py-2.5 tabular-nums font-bold text-[#5A3A24]">${medalIcon}</td>
-          <td class="px-3 py-2.5 text-[#2C1D14]">
-            ${p.name}
-            ${isMe ? `<span class="ml-1.5 rounded bg-[#A62B22] px-1.5 py-0.5 text-[10px] font-bold text-white">YOU</span>` : ""}
-          </td>
-          <td class="px-3 py-2.5">
-            ${done
-              ? `<span class="inline-flex items-center rounded-md bg-[#E7F4EC] px-2 py-0.5 text-xs font-semibold text-[#1F5B3C]">10 / 10 ✓</span>`
-              : `<span class="inline-flex items-center rounded-md bg-[#F6E9CE] px-2 py-0.5 text-xs font-semibold text-[#8A5812]">Q${p.questionsCompleted} / 10 Playing</span>`
-            }
-          </td>
-          <td class="px-3 py-2.5 text-right font-extrabold tabular-nums ${isMe ? "text-[#A62B22]" : "text-[#2C1D14]"}">${p.score} pts</td>
-        </tr>
-      `;
-    }).join("");
-
-    // Review All 10 Sentences
     if (!$("panelReview").dataset.rendered) {
       $("panelReview").innerHTML = QUESTIONS.map((q) => `
         <div class="flex gap-3 rounded-xl border border-[#DBC49C] bg-[#FFFDF8] p-3">
@@ -1115,14 +1260,18 @@
         throw new Error((res && res.error) || "Teacher reset rejected.");
       }
 
+      state.syncGeneration++;
+      if (res.serverTime) state.lastServerTime = res.serverTime;
       $("inputTeacherSecret").value = "";
+
       if (scope === "all") {
         showTeacherStatus(true, `New classroom session started! Session ID: ${res.sessionId}. All 40 seats cleared.`);
         state.sessionId = res.sessionId;
         state.leaderboard = [];
-        if (state.phase !== "lobby") {
+        if (state.phase !== "lobby" && !state.spectatorMode) {
           returnToLobby();
         } else {
+          renderLeaderboardScreen();
           pollLeaderboardOnce();
         }
       } else {
@@ -1196,31 +1345,30 @@
     }
   }
 
-  // ==================== MOBILE DRAWER ====================
-  function openMobileDrawer() {
-    const col = $("playersColumn");
-    col.classList.remove("hidden");
-    col.classList.add("fixed", "inset-y-3", "right-3", "z-50", "w-[90vw]", "max-w-[360px]", "flex");
-    $("mobileOverlay").classList.remove("hidden");
-  }
-
-  function closeMobileDrawer() {
-    const col = $("playersColumn");
-    col.classList.remove("fixed", "inset-y-3", "right-3", "z-50", "w-[90vw]", "max-w-[360px]");
-    if (window.innerWidth < 1024) {
-      col.classList.add("hidden");
-    }
-    $("mobileOverlay").classList.add("hidden");
-  }
-
   // ==================== EVENT WIRING ====================
   function bindEvents() {
     $("joinForm").addEventListener("submit", handleJoinSubmit);
     $("btnLobbyRefresh").addEventListener("click", pollLeaderboardOnce);
+    $("btnColRefresh").addEventListener("click", pollLeaderboardOnce);
     $("btnLbRefresh").addEventListener("click", pollLeaderboardOnce);
+    $("btnWatchLiveBoard").addEventListener("click", openWatchLiveBoard);
     $("btnReturnLobby").addEventListener("click", returnToLobby);
     $("btnPlayAgain").addEventListener("click", returnToLobby);
     $("btnBannerRejoin").addEventListener("click", returnToLobby);
+
+    // Seat picker click + input sync
+    $("seatPickerGrid").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-seat]");
+      if (!btn) return;
+      $("inputPlayerNumber").value = btn.dataset.seat;
+      showLobbyError("");
+      renderSeatPickerGrid();
+      SFX.click();
+    });
+    $("inputPlayerNumber").addEventListener("input", () => {
+      showLobbyError("");
+      renderSeatPickerGrid();
+    });
 
     $("btnUndo").addEventListener("click", undoLastTile);
     $("btnClear").addEventListener("click", clearEditableTiles);
@@ -1301,10 +1449,6 @@
     });
     $("btnTeacherReleaseSeat").addEventListener("click", () => runTeacherReset("seat"));
 
-    $("btnMobilePlayers").addEventListener("click", openMobileDrawer);
-    $("btnCloseMobilePlayers").addEventListener("click", closeMobileDrawer);
-    $("mobileOverlay").addEventListener("click", closeMobileDrawer);
-
     $("tabStandings").addEventListener("click", () => {
       $("panelStandings").classList.remove("hidden");
       $("panelReview").classList.add("hidden");
@@ -1317,6 +1461,11 @@
       $("panelStandings").classList.add("hidden");
       $("tabReview").className = "rounded-lg bg-[#2D1D14] px-3.5 py-1.5 text-xs sm:text-sm font-bold text-[#FFF6E0] cursor-pointer";
       $("tabStandings").className = "rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-3.5 py-1.5 text-xs sm:text-sm font-bold text-[#5A3A24] hover:bg-[#F6E9CE] cursor-pointer";
+    });
+
+    // Immediately sync when a phone/tablet tab comes back into view
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) pollLeaderboardOnce();
     });
 
     document.addEventListener("keydown", (e) => {
@@ -1337,15 +1486,9 @@
         else checkSentence();
       }
     });
-
-    window.addEventListener("resize", () => {
-      if (window.innerWidth >= 1024) {
-        $("playersColumn").classList.remove("fixed", "inset-y-3", "right-3", "z-50", "w-[90vw]", "max-w-[360px]");
-        $("mobileOverlay").classList.add("hidden");
-      }
-    });
   }
 
+  renderSeatPickerGrid();
   bindEvents();
   startPolling();
 })();
