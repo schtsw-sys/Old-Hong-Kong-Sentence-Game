@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Old Hong Kong: 100 Years Ago — Sentence-Making Game</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2714%27 fill=%27%23A62B22%27 stroke=%27%23D9A94E%27 stroke-width=%274%27/%3E%3Ctext x=%2732%27 y=%2744%27 text-anchor=%27middle%27 font-family=%27Georgia,serif%27 font-size=%2734%27 font-weight=%27bold%27 fill=%27%23FFF6DF%27%3E%E6%B8%AF%3C/text%3E%3C/svg%3E" />
-  <meta name="description" content="Interactive 40-player Old Hong Kong 100 Years Ago English sentence-making classroom game." />
+  <meta name="description" content="Real-time 40-student Old Hong Kong 100 Years Ago English sentence-making classroom game backed by Google Sheets." />
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <link rel="stylesheet" href="css/styles.css" />
 </head>
@@ -31,7 +31,7 @@
             </span>
           </div>
           <p class="text-xs text-[#DFC8A0] truncate">
-            Sentence-Making Classroom Adventure • 10 Rounds • 40 Players Live
+            Real-Time Classroom Game • 10 Rounds • Up to 40 Students
           </p>
         </div>
       </div>
@@ -43,15 +43,28 @@
         <button id="btnSound" type="button" title="Toggle Sound Effects" class="rounded-lg border border-[#D9A94E]/60 bg-[#462E20] px-2.5 py-1.5 text-xs font-semibold text-[#FCECD0] hover:bg-[#5A3C2A] transition cursor-pointer">
           Sound: ON
         </button>
-        <button id="btnMobilePlayers" type="button" class="lg:hidden rounded-lg border border-[#D9A94E] bg-[#1F5B3C] px-2.5 py-1.5 text-xs font-bold text-[#FFF8E8] hover:bg-[#2A724C] transition cursor-pointer">
-          Players (<span id="mobileDoneBadge">0/40</span>)
+        <button id="btnTeacher" type="button" class="rounded-lg border border-[#D9A94E]/60 bg-[#462E20] px-2.5 py-1.5 text-xs font-semibold text-[#FCECD0] hover:bg-[#5A3C2A] transition cursor-pointer">
+          Teacher
+        </button>
+        <button id="btnMobilePlayers" type="button" class="hidden lg:hidden rounded-lg border border-[#D9A94E] bg-[#1F5B3C] px-2.5 py-1.5 text-xs font-bold text-[#FFF8E8] hover:bg-[#2A724C] transition cursor-pointer">
+          Leaderboard (<span id="mobileActiveBadge">0</span>)
         </button>
         <button id="btnReturnLobby" type="button" class="hidden rounded-lg border border-[#D9A94E]/50 bg-[#7D1D17] px-2.5 py-1.5 text-xs font-semibold text-[#FFF4DF] hover:bg-[#9C251D] transition cursor-pointer">
-          New Game
+          Leave Seat
         </button>
       </div>
     </div>
   </header>
+
+  <!-- Global Session Changed Banner (shown when teacher starts a new classroom session) -->
+  <div id="sessionResetBanner" class="hidden bg-[#9E241C] text-[#FFF8E8] border-b-2 border-[#E2B256] px-4 py-2.5 text-xs sm:text-sm">
+    <div class="mx-auto max-w-[1440px] flex flex-wrap items-center justify-between gap-2">
+      <span class="font-bold">The teacher has started a new classroom session! Please return to the start screen to join the new session.</span>
+      <button id="btnBannerRejoin" type="button" class="rounded-lg bg-[#FFF6DF] px-3 py-1 text-xs font-bold text-[#7D1D17] hover:bg-white cursor-pointer">
+        Return to Start Screen →
+      </button>
+    </div>
+  </div>
 
   <!-- Main Content Container -->
   <main class="mx-auto max-w-[1440px] px-3 py-4 sm:px-5 sm:py-5">
@@ -75,19 +88,20 @@
               <div class="inline-flex items-center gap-2 rounded-md border border-[#E2B256]/70 bg-[#1F5B3C]/90 px-2.5 py-1 text-xs font-bold text-[#FFF6E0] mb-2">
                 <span>10 Illustrated Questions</span>
                 <span>•</span>
-                <span>Up to 40 Players Simultaneously</span>
+                <span>Live Google Sheets Classroom Sync (1–40)</span>
               </div>
               <h2 class="font-heritage text-2xl sm:text-3xl font-bold text-[#FFF8E8] drop-shadow">
                 Time-Travel to Old Hong Kong!
               </h2>
               <p class="mt-1 max-w-2xl text-xs sm:text-sm text-[#F1DEC0]">
-                Join our three time-travel friends from 100 years ago! Look at each vintage Hong Kong picture and reassemble the English sentence using the target grammar and vocabulary.
+                Join our three time-travel friends from 100 years ago! Enter your assigned Player Number (1–40) to join your class and reassemble all 10 English sentences.
               </p>
             </div>
           </div>
         </div>
 
         <div class="p-4 sm:p-6 space-y-5">
+          <!-- Meet the 3 Main Characters -->
           <div>
             <h3 class="font-heritage text-sm font-bold uppercase tracking-wider text-[#7C4E29] mb-2.5">
               Meet Your Time-Travel Guides
@@ -117,6 +131,7 @@
             </div>
           </div>
 
+          <!-- Target Grammar Structures Preview -->
           <div class="rounded-xl border border-[#DBC49C] bg-[#F6E9CE]/75 p-3.5">
             <div class="text-xs font-bold uppercase tracking-wider text-[#7C4E29] mb-2">
               Target Sentence Structures (Unit 5: Now and Then)
@@ -130,68 +145,80 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end pt-1">
-            <div class="md:col-span-3">
-              <label for="selectSeat" class="block text-xs font-bold uppercase tracking-wider text-[#6E5544] mb-1">
-                Choose Your Seat
-              </label>
-              <select id="selectSeat" class="w-full rounded-xl border-2 border-[#C7A46B] bg-[#FFFDF8] px-3 py-2.5 text-sm font-bold text-[#2C1D14] focus:border-[#1F5B3C] focus:outline-none cursor-pointer"></select>
+          <!-- Live Connection & Session Status Strip -->
+          <div id="lobbyConnBar" class="rounded-xl border border-[#DBC49C] bg-[#FFFDF8] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2 min-w-0">
+              <span id="lobbyConnDot" class="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#C8922E]"></span>
+              <span id="lobbyConnText" class="font-semibold text-[#5A3A24]">Connecting to classroom leaderboard...</span>
             </div>
-
-            <div class="md:col-span-3">
-              <label for="selectClassSize" class="block text-xs font-bold uppercase tracking-wider text-[#6E5544] mb-1">
-                Classroom Size
-              </label>
-              <select id="selectClassSize" class="w-full rounded-xl border-2 border-[#C7A46B] bg-[#FFFDF8] px-3 py-2.5 text-sm font-bold text-[#2C1D14] focus:border-[#1F5B3C] focus:outline-none cursor-pointer">
-                <option value="40" selected>40 Players (Full Class)</option>
-                <option value="30">30 Players</option>
-                <option value="20">20 Players</option>
-                <option value="10">10 Players</option>
-              </select>
-            </div>
-
-            <div class="md:col-span-3">
-              <label for="selectMode" class="block text-xs font-bold uppercase tracking-wider text-[#6E5544] mb-1">
-                Multiplayer Mode
-              </label>
-              <select id="selectMode" class="w-full rounded-xl border-2 border-[#C7A46B] bg-[#FFFDF8] px-3 py-2.5 text-sm font-bold text-[#2C1D14] focus:border-[#1F5B3C] focus:outline-none cursor-pointer">
-                <option value="live-sim" selected>Live Class + Multi-Tab</option>
-                <option value="fast-sim">Fast Pace Class + Multi-Tab</option>
-                <option value="tabs-only">Multi-Tab Humans Only</option>
-              </select>
-            </div>
-
-            <div class="md:col-span-3">
-              <button id="btnStartGame" type="button" class="hk-sign-red w-full rounded-xl px-5 py-2.5 text-base font-bold tracking-wide hover:brightness-110 active:scale-[0.99] transition cursor-pointer">
-                Start Game →
+            <div class="flex items-center gap-2">
+              <span id="lobbySessionBadge" class="hidden rounded bg-[#EFE0BE] px-2 py-0.5 font-mono text-[11px] font-bold text-[#5A3A24]"></span>
+              <button id="btnLobbyRefresh" type="button" class="rounded-md border border-[#C7A46B] bg-[#FAF0DA] px-2.5 py-1 text-xs font-bold text-[#5A3A24] hover:bg-[#F2E0BC] cursor-pointer">
+                Refresh
               </button>
             </div>
           </div>
 
+          <!-- Taken Seats Preview (only shown when real students have joined) -->
+          <div id="lobbyTakenWrap" class="hidden rounded-xl border border-[#E2CDA6] bg-[#FAF3E3] px-3.5 py-2.5 text-xs text-[#5A3A24]">
+            <span class="font-bold text-[#1F5B3C]">Currently Joined Players:</span>
+            <span id="lobbyTakenList" class="ml-1"></span>
+          </div>
+
+          <!-- Student Player Number Entry (1-40) -->
+          <form id="joinForm" class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end pt-1" novalidate>
+            <div class="md:col-span-6">
+              <label for="inputPlayerNumber" class="block text-xs font-bold uppercase tracking-wider text-[#6E5544] mb-1">
+                Enter Your Player Number (1–40)
+              </label>
+              <input
+                id="inputPlayerNumber"
+                type="number"
+                inputmode="numeric"
+                min="1"
+                max="40"
+                step="1"
+                required
+                placeholder="Type your class number (e.g. 1 to 40)"
+                class="w-full rounded-xl border-2 border-[#C7A46B] bg-[#FFFDF8] px-3.5 py-2.5 text-base font-bold text-[#2C1D14] focus:border-[#1F5B3C] focus:outline-none"
+              />
+            </div>
+
+            <div class="md:col-span-6">
+              <button id="btnStartGame" type="submit" class="hk-sign-red w-full rounded-xl px-5 py-2.5 text-base font-bold tracking-wide hover:brightness-110 active:scale-[0.99] transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
+                Join Classroom &amp; Start →
+              </button>
+            </div>
+          </form>
+
+          <!-- Join Error / Validation Alert -->
+          <div id="lobbyErrorBox" class="hidden rounded-xl border-2 border-[#A62B22] bg-[#FDEEEB] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#7D1D17]"></div>
+
           <p class="text-xs text-[#6E5544] flex flex-wrap items-center justify-between gap-2 border-t border-[#E4D1B0] pt-3">
-            <span>Tip: Open this page in multiple browser tabs and pick different seats (Player 1, Player 2, ...) to play together live!</span>
-            <span class="font-semibold text-[#1F5B3C]">Game ends &amp; shows the Leaderboard once ALL players finish all 10 questions.</span>
+            <span>Each player number (1–40) is locked to one device per session to prevent accidental overwriting.</span>
+            <span class="font-semibold text-[#1F5B3C]">Scores auto-save to Google Sheets after every question &amp; refresh every 5 seconds.</span>
           </p>
         </div>
       </div>
     </section>
 
-    <!-- ==================== SCREEN 2: ACTIVE GAME + 40-PLAYER COLUMN ==================== -->
+    <!-- ==================== SCREEN 2: ACTIVE GAME + LIVE CLASSROOM COLUMN ==================== -->
     <section id="screenGame" class="hidden">
       <div class="flex flex-col lg:flex-row gap-4 items-start">
         <div class="flex-1 min-w-0 w-full space-y-4">
+          <!-- Player Status & 10-Round Progress Bar -->
           <div class="hk-plaque rounded-2xl p-3.5 sm:p-4">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
               <div class="flex items-center gap-2.5">
                 <span id="hudPlayerBadge" class="hk-sign-jade rounded-lg px-2.5 py-1 text-xs font-bold">Player 1 (You)</span>
                 <span id="hudRoundText" class="font-heritage text-base sm:text-lg font-bold text-[#2C1D14]">Question 1 of 10</span>
               </div>
-              <div class="flex items-center gap-3 text-xs sm:text-sm font-bold">
+              <div class="flex items-center gap-2.5 text-xs sm:text-sm font-bold">
                 <div class="rounded-lg border border-[#D4B684] bg-[#FFF8E8] px-2.5 py-1 text-[#8A5812] tabular-nums">
                   Score: <span id="hudScore">0</span> pts
                 </div>
                 <div class="rounded-lg border border-[#D4B684] bg-[#FFF8E8] px-2.5 py-1 text-[#1F5B3C] tabular-nums">
-                  Rank: <span id="hudRank">#1</span> / <span id="hudTotalPlayers">40</span>
+                  Rank: <span id="hudRank">#1</span> / <span id="hudActivePlayers">1</span>
                 </div>
                 <div id="hudStreakWrap" class="hidden sm:block rounded-lg border border-[#D4B684] bg-[#FDECEB] px-2.5 py-1 text-[#A62B22] tabular-nums">
                   Streak: <span id="hudStreak">0</span>
@@ -201,6 +228,7 @@
             <div id="roundStepDots" class="grid grid-cols-10 gap-1.5"></div>
           </div>
 
+          <!-- Active Question Stage -->
           <div id="questionCard" class="hk-plaque rounded-2xl p-3.5 sm:p-4 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2">
@@ -246,6 +274,12 @@
                     <div class="min-w-0 flex-1">
                       <div id="fbTitle" class="font-heritage font-bold text-base"></div>
                       <p id="fbMessage" class="mt-0.5 text-xs sm:text-sm leading-snug"></p>
+                      <div id="saveStatusRow" class="hidden mt-2 flex flex-wrap items-center gap-2 text-xs font-bold">
+                        <span id="saveStatusText"></span>
+                        <button id="btnRetrySave" type="button" class="hidden rounded-md bg-[#A62B22] px-2.5 py-1 text-xs font-bold text-white hover:brightness-110 cursor-pointer">
+                          Retry Save
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -292,59 +326,24 @@
                 <button id="btnCheck" type="button" class="hk-sign-jade rounded-xl px-6 py-2.5 text-sm sm:text-base font-bold hover:brightness-110 active:scale-[0.99] transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed">
                   Check Sentence
                 </button>
-                <button id="btnNext" type="button" class="hidden hk-sign-red rounded-xl px-6 py-2.5 text-sm sm:text-base font-bold hover:brightness-110 active:scale-[0.99] transition cursor-pointer">
+                <button id="btnNext" type="button" class="hidden hk-sign-red rounded-xl px-6 py-2.5 text-sm sm:text-base font-bold hover:brightness-110 active:scale-[0.99] transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed">
                   Next Question →
                 </button>
               </div>
             </div>
           </div>
-
-          <div id="waitingCard" class="hidden hk-plaque rounded-2xl p-6 text-center space-y-5 animate-pop">
-            <div class="flex justify-center -space-x-3">
-              <img id="waitCharBoy" src="images/char_tim.webp" alt="Tim" class="h-16 w-16 rounded-full border-2 border-[#256A46] object-cover shadow-md animate-float" />
-              <img id="waitCharGirl" src="images/char_may.webp" alt="May" class="h-16 w-16 rounded-full border-2 border-[#256A46] object-cover shadow-md animate-float" style="animation-delay:0.4s" />
-              <img id="waitCharHkBoy" src="images/char_ah_ming.webp" alt="Ah Ming" class="h-16 w-16 rounded-full border-2 border-[#A62B22] object-cover shadow-md animate-float" style="animation-delay:0.8s" />
-            </div>
-            <div>
-              <span class="inline-block rounded-md bg-[#1F5B3C] px-3 py-1 text-xs font-bold text-[#FFF8E8] mb-2">
-                All 10 Questions Completed!
-              </span>
-              <h2 class="font-heritage text-2xl sm:text-3xl font-bold text-[#2C1D14]">
-                Fantastic Work, <span id="waitPlayerName">Player 1</span>!
-              </h2>
-              <p class="mt-1.5 text-sm text-[#5F4635]">
-                Your final score is <strong id="waitMyScore" class="text-[#A62B22]">0 pts</strong>. Watching the rest of the class finish all 10 questions before revealing the official Leaderboard...
-              </p>
-            </div>
-
-            <div class="mx-auto max-w-md space-y-2">
-              <div class="flex justify-between text-xs font-bold text-[#5A3A24]">
-                <span>Class Completion</span>
-                <span id="waitClassProgressText" class="tabular-nums">1 / 40 Players Finished</span>
-              </div>
-              <div class="h-3.5 w-full overflow-hidden rounded-full border border-[#C7A46B] bg-[#EFE0BE]">
-                <div id="waitClassProgressBar" class="h-full bg-gradient-to-r from-[#1F5B3C] to-[#C8922E] transition-all duration-300" style="width: 5%"></div>
-              </div>
-            </div>
-
-            <div class="flex flex-wrap items-center justify-center gap-3 pt-2">
-              <button id="btnFastForward" type="button" class="hk-sign-red rounded-xl px-5 py-2.5 text-sm font-bold hover:brightness-110 transition cursor-pointer">
-                Fast-Forward Remaining Players →
-              </button>
-            </div>
-          </div>
         </div>
 
-        <!-- RIGHT COLUMN: Dedicated 40-Player Live Progress & Ongoing Score Column -->
+        <!-- RIGHT COLUMN: Live Real-Time Classroom Column (Backed by Google Sheets) -->
         <aside id="playersColumn" class="hidden lg:flex flex-col w-full lg:w-[335px] xl:w-[360px] shrink-0 hk-plaque rounded-2xl overflow-hidden lg:sticky lg:top-[72px] lg:max-h-[calc(100vh-92px)]">
           <div class="border-b-2 border-[#D8C19B] bg-[#2D1D14] px-4 py-3 text-[#FFF7E6]">
             <div class="flex items-center justify-between gap-2">
               <div>
                 <h2 class="font-heritage text-base font-bold text-[#FFF5DD]">
-                  Live Classroom (<span id="colTotalCount">40</span>)
+                  Live Classroom (<span id="colActiveCount">0</span>/40)
                 </h2>
                 <p class="text-xs text-[#DFC8A0] tabular-nums">
-                  <span id="colFinishedCount">0</span> / <span id="colTotalCount2">40</span> Finished all 10 Qs
+                  <span id="colFinishedCount">0</span> Finished • <span id="colSyncStatus">Syncing...</span>
                 </p>
               </div>
               <button id="btnCloseMobilePlayers" type="button" class="lg:hidden rounded-lg border border-[#D9A94E]/60 px-2 py-1 text-xs font-bold text-[#FFF4DC]">
@@ -356,18 +355,23 @@
               <div id="colOverallBar" class="h-full bg-gradient-to-r from-[#389E68] to-[#E6B34C] transition-all duration-300" style="width: 0%"></div>
             </div>
 
-            <div class="mt-2.5 flex items-center justify-between gap-1.5">
+            <div class="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
               <div class="inline-flex rounded-lg bg-[#422B1E] p-0.5 text-xs font-bold">
-                <button id="sortByNum" type="button" class="rounded-md bg-[#C8922E] px-2.5 py-1 text-[#24150D] transition cursor-pointer">
-                  Player 1–40
-                </button>
-                <button id="sortByScore" type="button" class="rounded-md px-2.5 py-1 text-[#EAD4AF] hover:text-white transition cursor-pointer">
+                <button id="sortByScore" type="button" class="rounded-md bg-[#C8922E] px-2 py-1 text-[#24150D] transition cursor-pointer">
                   Top Score
                 </button>
+                <button id="sortByNum" type="button" class="rounded-md px-2 py-1 text-[#EAD4AF] hover:text-white transition cursor-pointer">
+                  1–40
+                </button>
               </div>
-              <button id="btnJumpToMe" type="button" class="rounded-md border border-[#D9A94E]/60 bg-[#1F5B3C] px-2.5 py-1 text-xs font-bold text-[#FFF8E8] hover:bg-[#2A724C] transition cursor-pointer">
-                Find Me
-              </button>
+              <div class="flex items-center gap-1.5">
+                <button id="btnToggleEmptySeats" type="button" class="rounded-md border border-[#D9A94E]/50 bg-[#462E20] px-2 py-1 text-[11px] font-bold text-[#FCECD0] hover:bg-[#5A3C2A] transition cursor-pointer">
+                  Joined Only
+                </button>
+                <button id="btnJumpToMe" type="button" class="rounded-md border border-[#D9A94E]/60 bg-[#1F5B3C] px-2 py-1 text-[11px] font-bold text-[#FFF8E8] hover:bg-[#2A724C] transition cursor-pointer">
+                  Find Me
+                </button>
+              </div>
             </div>
           </div>
 
@@ -377,21 +381,21 @@
       </div>
     </section>
 
-    <!-- ==================== SCREEN 3: FINAL 40-PLAYER LEADERBOARD ==================== -->
+    <!-- ==================== SCREEN 3: FINAL CLASSROOM LEADERBOARD ==================== -->
     <section id="screenLeaderboard" class="hidden mx-auto max-w-5xl space-y-5 animate-pop">
       <div class="hk-plaque overflow-hidden rounded-2xl">
         <div class="relative overflow-hidden bg-[#2C1D14]">
           <img id="lbHeroImg" src="images/bg_old_hk_hero.webp" alt="Old Hong Kong Celebration" class="h-[175px] sm:h-[215px] w-full object-cover object-center opacity-55" />
           <div class="absolute inset-0 bg-gradient-to-t from-[#24150D] via-[#24150D]/60 to-transparent"></div>
           <div class="absolute inset-0 flex flex-col items-center justify-center p-4 text-center">
-            <span class="rounded-md border border-[#E5B85B] bg-[#A62B22] px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#FFF7E6] mb-2">
-              All Players Finished All 10 Questions!
+            <span id="lbLiveBadge" class="rounded-md border border-[#E5B85B] bg-[#1F5B3C] px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#FFF7E6] mb-2">
+              You Finished All 10 Questions • Live Class Ranking
             </span>
             <h2 class="font-heritage text-2xl sm:text-4xl font-bold text-[#FFF8E8] drop-shadow">
-              Old Hong Kong Grand Leaderboard
+              Old Hong Kong Classroom Leaderboard
             </h2>
-            <p class="mt-1 text-xs sm:text-sm text-[#EAD5B4]">
-              Tim, May &amp; Ah Ming applaud every time-traveler in the class!
+            <p id="lbLiveSubtext" class="mt-1 text-xs sm:text-sm text-[#EAD5B4]">
+              Updates automatically every 5 seconds as classmates complete their questions.
             </p>
           </div>
         </div>
@@ -402,17 +406,22 @@
 
           <div>
             <div class="flex flex-wrap items-center justify-between gap-3 border-b-2 border-[#DFC9A4] pb-2.5 mb-3">
-              <div class="flex gap-2">
+              <div class="flex flex-wrap gap-2">
                 <button id="tabStandings" type="button" class="rounded-lg bg-[#2D1D14] px-3.5 py-1.5 text-xs sm:text-sm font-bold text-[#FFF6E0] cursor-pointer">
-                  All 40 Players Ranking
+                  Participating Students (<span id="lbTotalCount">0</span>)
                 </button>
                 <button id="tabReview" type="button" class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-3.5 py-1.5 text-xs sm:text-sm font-bold text-[#5A3A24] hover:bg-[#F6E9CE] cursor-pointer">
                   Review All 10 Sentences
                 </button>
               </div>
-              <button id="btnPlayAgain" type="button" class="hk-sign-red rounded-xl px-5 py-2 text-sm font-bold hover:brightness-110 transition cursor-pointer">
-                Play Again ↻
-              </button>
+              <div class="flex items-center gap-2">
+                <button id="btnLbRefresh" type="button" class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-3 py-2 text-xs font-bold text-[#5A3A24] hover:bg-[#F6E9CE] cursor-pointer">
+                  Refresh Now
+                </button>
+                <button id="btnPlayAgain" type="button" class="hk-sign-red rounded-xl px-4 py-2 text-xs sm:text-sm font-bold hover:brightness-110 transition cursor-pointer">
+                  Back to Start
+                </button>
+              </div>
             </div>
 
             <div id="panelStandings" class="hk-scroll max-h-[420px] overflow-y-auto rounded-xl border border-[#DBC49C] bg-[#FFFDF8]">
@@ -422,7 +431,7 @@
                     <th class="px-3 py-2.5 font-bold w-16">Rank</th>
                     <th class="px-3 py-2.5 font-bold">Player</th>
                     <th class="px-3 py-2.5 font-bold">Progress</th>
-                    <th class="px-3 py-2.5 font-bold text-right">Final Score</th>
+                    <th class="px-3 py-2.5 font-bold text-right">Score</th>
                   </tr>
                 </thead>
                 <tbody id="lbTableBody" class="divide-y divide-[#EDE0C8]"></tbody>
@@ -491,9 +500,68 @@
     </div>
   </div>
 
+  <!-- Teacher Controls Modal (Passcode verified server-side only; zero credentials stored in frontend) -->
+  <div id="teacherModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]">
+    <div class="hk-plaque w-full max-w-lg rounded-2xl p-5 space-y-4 animate-pop">
+      <div class="flex items-center justify-between border-b border-[#DBC49C] pb-3">
+        <div>
+          <h3 class="font-heritage text-xl font-bold text-[#2C1D14]">Teacher Classroom Controls</h3>
+          <p class="text-xs text-[#6E5544]">Protected session reset — verified by Google Apps Script</p>
+        </div>
+        <button id="btnCloseTeacher" type="button" class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-3 py-1 text-xs font-bold text-[#5A3A24] hover:bg-[#F3E5C8] cursor-pointer">
+          Close ✕
+        </button>
+      </div>
+
+      <div class="rounded-xl border border-[#DFC9A4] bg-[#F7ECDA] p-3 text-xs text-[#5A3E2B] space-y-1">
+        <div class="font-bold text-[#1F5B3C]">Recommended (Zero Passcode Needed):</div>
+        <p>Open your Google Sheet and click <strong>Old HK Classroom → Start New Session (Reset All Scores)</strong> or <strong>Release Single Player Seat</strong>.</p>
+      </div>
+
+      <form id="teacherResetForm" class="space-y-3" autocomplete="off">
+        <div>
+          <label for="inputTeacherSecret" class="block text-xs font-bold uppercase tracking-wider text-[#6E5544] mb-1">
+            Teacher Web Passcode (set in Apps Script Properties)
+          </label>
+          <input
+            id="inputTeacherSecret"
+            type="password"
+            autocomplete="new-password"
+            placeholder="Enter teacher passcode"
+            required
+            class="w-full rounded-xl border-2 border-[#C7A46B] bg-[#FFFDF8] px-3 py-2 text-sm font-bold text-[#2C1D14] focus:border-[#1F5B3C] focus:outline-none"
+          />
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button id="btnTeacherResetAll" type="submit" data-scope="all" class="hk-sign-red rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold hover:brightness-110 cursor-pointer">
+            Start New Session (Reset All)
+          </button>
+          <div class="flex gap-1.5">
+            <input
+              id="inputReleaseSeat"
+              type="number"
+              min="1"
+              max="40"
+              placeholder="Seat 1–40"
+              class="w-24 rounded-xl border-2 border-[#C7A46B] bg-[#FFFDF8] px-2.5 py-2 text-xs font-bold text-[#2C1D14]"
+            />
+            <button id="btnTeacherReleaseSeat" type="button" class="flex-1 rounded-xl border-2 border-[#1F5B3C] bg-[#E7F4EC] px-3 py-2 text-xs font-bold text-[#1A4E33] hover:bg-[#D5ECDF] cursor-pointer">
+              Release Seat
+            </button>
+          </div>
+        </div>
+      </form>
+
+      <div id="teacherStatusBox" class="hidden rounded-xl border-2 px-3.5 py-2.5 text-xs font-semibold"></div>
+    </div>
+  </div>
+
   <!-- Mobile Players Overlay Backdrop -->
   <div id="mobileOverlay" class="hidden fixed inset-0 z-40 bg-black/50 lg:hidden"></div>
 
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
   <script src="js/questions.js"></script>
   <script src="js/sound.js"></script>
   <script src="js/game.js"></script>

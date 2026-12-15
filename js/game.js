@@ -1,176 +1,355 @@
-// Old Hong Kong: 100 Years Ago — 40-Player Sentence-Making Game Engine
+// Old Hong Kong: 100 Years Ago — Genuine Real-Time 40-Student Classroom Game Engine
+// Backed by Google Sheets + Google Apps Script (zero simulated players, zero BroadcastChannel)
 
 (() => {
+  const CFG = window.GAME_CONFIG || {};
+  const API = window.ClassroomAPI;
   const QUESTIONS = window.QUESTIONS;
   const GAME_IMAGES = window.GAME_IMAGES;
   const SFX = window.GameSound;
 
-  const TAB_ID = "tab_" + Math.random().toString(36).slice(2, 10);
-  const CHANNEL_NAME = "old_hk_sentence_game_v1";
-  let channel = null;
+  const MAX_PLAYERS = CFG.MAX_PLAYERS || 40;
+  const POLL_INTERVAL_MS = CFG.POLL_INTERVAL_MS || 5000;
+  const STORAGE_KEY_PREFIX = "old_hk_seat_token_v2_";
 
   const state = {
-    phase: "lobby", // "lobby" | "playing" | "waiting" | "leaderboard"
-    totalPlayers: 40,
-    mySeat: 1,
-    mode: "live-sim", // "live-sim" | "fast-sim" | "tabs-only"
-    sortMode: "number", // "number" | "score"
+    phase: "lobby", // "lobby" | "playing" | "leaderboard"
+    sessionId: "",
+    mySeat: null,
+    clientToken: "",
+    sortMode: "score", // "score" | "number"
+    showEmptySeats: false,
     currentQ: 0,
     attempts: 0,
     hintsUsed: 0,
     roundLocked: false,
+    savingQuestion: false,
+    pendingSubmission: null, // held if network error occurs so student can retry without losing score
+    completedQuestionIds: new Set(),
     tiles: [],
     placedIds: [],
+    myScore: 0,
     myStreak: 0,
     myFirstTryCount: 0,
     gameStartTime: 0,
-    players: [],
-    fastForwarding: false,
-    simTimer: null
+    finishedAt: null,
+    leaderboard: [], // ONLY genuine participating players returned by Google Sheets
+    lastSyncOk: false,
+    lastSyncTime: null,
+    pollTimer: null,
+    inFlightPoll: false,
+    sessionChangedDetected: false,
+    flashMap: new Map() // playerNumber -> { delta, until }
   };
 
   const $ = (id) => document.getElementById(id);
 
-  function populateSeatDropdown(maxSeats) {
-    const sel = $("selectSeat");
-    const prev = parseInt(sel.value, 10) || 1;
-    sel.innerHTML = "";
-    for (let i = 1; i <= maxSeats; i++) {
-      const opt = document.createElement("option");
-      opt.value = i;
-      opt.textContent = `Player ${i}`;
-      sel.appendChild(opt);
+  // ==================== CLIENT TOKEN MANAGEMENT ====================
+  // Each device stores a unique per-(sessionId, playerNumber) token so:
+  // 1. Refreshing the browser lets the SAME student safely resume their seat.
+  // 2. Another device entering the same number has a different token and is blocked by Apps Script.
+  function generateToken() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return window.crypto.randomUUID();
     }
-    sel.value = Math.min(prev, maxSeats);
+    return "tk_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 14);
   }
 
-  // ==================== MULTI-TAB REAL-TIME SYNC ====================
-  function setupBroadcast() {
-    if (typeof BroadcastChannel === "undefined") return;
-    if (channel) channel.close();
-    channel = new BroadcastChannel(CHANNEL_NAME);
-    channel.onmessage = (ev) => {
-      const msg = ev.data;
-      if (!msg || msg.tabId === TAB_ID) return;
-      if (state.phase === "lobby") return;
+  function getOrCreateSeatToken(sessionId, playerNumber) {
+    const key = `${STORAGE_KEY_PREFIX}${sessionId || "default"}_${playerNumber}`;
+    try {
+      let existing = localStorage.getItem(key);
+      if (existing && existing.length >= 8) return existing;
+      const fresh = generateToken();
+      localStorage.setItem(key, fresh);
+      return fresh;
+    } catch (_) {
+      return generateToken();
+    }
+  }
 
-      if (msg.type === "PLAYER_UPDATE" && msg.seatId >= 1 && msg.seatId <= state.totalPlayers) {
-        const p = state.players[msg.seatId - 1];
-        if (p && p.id !== state.mySeat) {
-          const delta = Math.max(0, msg.score - p.score);
-          p.isHuman = true;
-          p.ownerTab = msg.tabId;
-          p.qDone = msg.qDone;
-          p.score = msg.score;
-          p.finished = msg.finished;
-          if (msg.finished && !p.finishTime) p.finishTime = Date.now();
-          if (delta > 0) {
-            p.lastDelta = delta;
-            p.flashUntil = Date.now() + 1200;
-          }
-          renderPlayersColumn();
-          checkGameEndCondition();
-        }
-      } else if (msg.type === "REQUEST_SYNC") {
-        broadcastMyState();
+  // ==================== POLLING & LEADERBOARD SYNC ====================
+  function startPolling() {
+    stopPolling();
+    pollLeaderboardOnce();
+    state.pollTimer = setInterval(pollLeaderboardOnce, POLL_INTERVAL_MS);
+  }
+
+  function stopPolling() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  async function pollLeaderboardOnce() {
+    if (state.inFlightPoll) return;
+    if (!API.isConfigured()) {
+      updateLobbyConnectionUI("unconfigured", "Setup needed: Paste your deployed Google Apps Script Web App URL into js/config.js.");
+      return;
+    }
+
+    state.inFlightPoll = true;
+    try {
+      const res = await API.getLeaderboard();
+      if (!res || !res.ok) {
+        throw new Error((res && res.error) || "Unable to fetch classroom leaderboard.");
       }
-    };
-  }
 
-  function broadcastMyState() {
-    if (!channel || state.phase === "lobby") return;
-    const me = state.players[state.mySeat - 1];
-    if (!me) return;
-    channel.postMessage({
-      type: "PLAYER_UPDATE",
-      tabId: TAB_ID,
-      seatId: me.id,
-      qDone: me.qDone,
-      score: me.score,
-      finished: me.finished
-    });
-  }
-
-  // ==================== INITIALIZE 40 PLAYERS ====================
-  function createPlayers(count, mySeat, mode) {
-    const now = Date.now();
-    const arr = [];
-    for (let i = 1; i <= count; i++) {
-      const isMe = i === mySeat;
-      const paceBase = mode === "fast-sim" ? 2600 : 5800;
-      const paceSpread = mode === "fast-sim" ? 4200 : 10500;
-      const pace = paceBase + Math.random() * paceSpread;
-      const skill = 0.58 + Math.random() * 0.39;
-      arr.push({
-        id: i,
-        name: `Player ${i}`,
-        qDone: 0,
-        score: 0,
-        finished: false,
-        finishTime: null,
-        isHuman: isMe,
-        ownerTab: isMe ? TAB_ID : null,
-        pace,
-        skill,
-        nextTickAt: now + 1800 + Math.random() * (mode === "fast-sim" ? 2800 : 6500),
-        lastDelta: 0,
-        flashUntil: 0
-      });
+      handleServerLeaderboardSnapshot(res.sessionId, res.players || []);
+      state.lastSyncOk = true;
+      state.lastSyncTime = Date.now();
+      updateLobbyConnectionUI(
+        "connected",
+        `Connected to Google Sheets • ${(res.players || []).length} of ${MAX_PLAYERS} students joined`
+      );
+    } catch (err) {
+      state.lastSyncOk = false;
+      const msg = err && err.message ? err.message : "Connection error";
+      updateLobbyConnectionUI("error", `Connection issue: ${msg}`);
+      updateSyncStatusText("Reconnecting...");
+    } finally {
+      state.inFlightPoll = false;
     }
-    return arr;
   }
 
-  // ==================== GAME FLOW ====================
-  function startGame() {
-    window.scrollTo({ top: 0, behavior: "smooth" });
-    state.totalPlayers = parseInt($("selectClassSize").value, 10) || 40;
-    state.mySeat = parseInt($("selectSeat").value, 10) || 1;
-    state.mode = $("selectMode").value || "live-sim";
-    state.phase = "playing";
-    state.currentQ = 0;
-    state.myStreak = 0;
-    state.myFirstTryCount = 0;
-    state.fastForwarding = false;
-    state.gameStartTime = Date.now();
-    state.players = createPlayers(state.totalPlayers, state.mySeat, state.mode);
+  function handleServerLeaderboardSnapshot(serverSessionId, players) {
+    // Detect if teacher reset the session while student is playing or viewing leaderboard
+    if (
+      state.phase !== "lobby" &&
+      state.sessionId &&
+      serverSessionId &&
+      serverSessionId !== state.sessionId
+    ) {
+      state.sessionChangedDetected = true;
+      $("sessionResetBanner").classList.remove("hidden");
+    }
 
+    if (state.phase === "lobby" || !state.sessionId) {
+      state.sessionId = serverSessionId || state.sessionId;
+    }
+
+    // Track score increases for subtle highlight flash
+    const prevScores = new Map(state.leaderboard.map((p) => [p.playerNumber, p.score]));
+    const now = Date.now();
+    (players || []).forEach((p) => {
+      const prev = prevScores.get(p.playerNumber);
+      if (typeof prev === "number" && p.score > prev) {
+        state.flashMap.set(p.playerNumber, { delta: p.score - prev, until: now + 1800 });
+      }
+    });
+
+    state.leaderboard = (players || []).slice();
+
+    // Sync local HUD with canonical server score if present
+    if (state.mySeat) {
+      const me = state.leaderboard.find((p) => p.playerNumber === state.mySeat);
+      if (me && !state.pendingSubmission) {
+        state.myScore = me.score;
+        state.myFirstTryCount = me.firstTryCount;
+      }
+    }
+
+    renderLobbyTakenSeats();
+    if (state.phase === "playing") {
+      updateHud();
+      renderPlayersColumn();
+    } else if (state.phase === "leaderboard") {
+      renderLeaderboardScreen();
+    }
+    updateSyncStatusText("Live • 5s sync");
+  }
+
+  function updateLobbyConnectionUI(status, text) {
+    const dot = $("lobbyConnDot");
+    const txt = $("lobbyConnText");
+    const badge = $("lobbySessionBadge");
+    if (!dot || !txt) return;
+
+    txt.textContent = text;
+    if (status === "connected") {
+      dot.className = "inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#1F5B3C]";
+      if (state.sessionId) {
+        badge.textContent = `Session: ${state.sessionId}`;
+        badge.classList.remove("hidden");
+      }
+    } else if (status === "unconfigured") {
+      dot.className = "inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#C8922E]";
+      badge.classList.add("hidden");
+    } else {
+      dot.className = "inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#A62B22]";
+    }
+  }
+
+  function updateSyncStatusText(label) {
+    const el = $("colSyncStatus");
+    if (el) el.textContent = label;
+  }
+
+  function renderLobbyTakenSeats() {
+    const wrap = $("lobbyTakenWrap");
+    const list = $("lobbyTakenList");
+    if (!wrap || !list) return;
+    if (!state.leaderboard.length) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    const nums = state.leaderboard
+      .map((p) => p.playerNumber)
+      .sort((a, b) => a - b)
+      .map((n) => `Player ${n}`);
+    list.textContent = nums.join(", ");
+    wrap.classList.remove("hidden");
+  }
+
+  function showLobbyError(msg) {
+    const box = $("lobbyErrorBox");
+    if (!msg) {
+      box.classList.add("hidden");
+      box.textContent = "";
+      return;
+    }
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  }
+
+  // ==================== JOIN CLASSROOM ====================
+  async function handleJoinSubmit(e) {
+    e.preventDefault();
+    showLobbyError("");
+
+    if (!API.isConfigured()) {
+      showLobbyError("Please configure your Google Apps Script Web App URL in js/config.js before starting.");
+      return;
+    }
+
+    const rawVal = $("inputPlayerNumber").value.trim();
+    const num = Number(rawVal);
+    if (!rawVal || !Number.isInteger(num) || num < 1 || num > MAX_PLAYERS) {
+      showLobbyError(`Please enter a whole Player Number from 1 to ${MAX_PLAYERS}.`);
+      $("inputPlayerNumber").focus();
+      return;
+    }
+
+    const btn = $("btnStartGame");
+    btn.disabled = true;
+    btn.textContent = "Joining Classroom...";
+
+    try {
+      // Ensure we have current sessionId first so our localStorage token is scoped to this session
+      if (!state.sessionId) {
+        const snap = await API.getLeaderboard();
+        if (snap && snap.ok && snap.sessionId) {
+          state.sessionId = snap.sessionId;
+        }
+      }
+
+      const token = getOrCreateSeatToken(state.sessionId, num);
+      const res = await API.joinSeat(num, token);
+
+      if (!res || !res.ok) {
+        if (res && res.code === "SEAT_TAKEN") {
+          showLobbyError(res.error || `Player ${num} is already in use by another device. Please pick a different number or ask your teacher.`);
+          pollLeaderboardOnce();
+          return;
+        }
+        throw new Error((res && res.error) || "Could not join classroom session.");
+      }
+
+      // Persist token under canonical sessionId returned by server
+      state.sessionId = res.sessionId;
+      try {
+        localStorage.setItem(`${STORAGE_KEY_PREFIX}${state.sessionId}_${num}`, token);
+      } catch (_) {}
+
+      state.mySeat = num;
+      state.clientToken = token;
+      state.sessionChangedDetected = false;
+      $("sessionResetBanner").classList.add("hidden");
+
+      const player = res.player || {
+        playerNumber: num,
+        score: 0,
+        questionsCompleted: 0,
+        completedQuestionIds: [],
+        firstTryCount: 0,
+        finished: false
+      };
+
+      state.myScore = player.score || 0;
+      state.myFirstTryCount = player.firstTryCount || 0;
+      state.myStreak = 0;
+      state.completedQuestionIds = new Set(player.completedQuestionIds || []);
+      state.gameStartTime = player.startedAt ? Date.parse(player.startedAt) || Date.now() : Date.now();
+      state.finishedAt = player.finishedAt ? Date.parse(player.finishedAt) || null : null;
+      state.pendingSubmission = null;
+
+      if (Array.isArray(res.leaderboard)) {
+        handleServerLeaderboardSnapshot(res.sessionId, res.leaderboard);
+      }
+
+      enterGameOrLeaderboard(player);
+      SFX.click();
+    } catch (err) {
+      showLobbyError(err && err.message ? err.message : "Failed to connect to Google Sheets leaderboard.");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Join Classroom & Start →";
+    }
+  }
+
+  function enterGameOrLeaderboard(player) {
+    window.scrollTo({ top: 0, behavior: "smooth" });
     $("screenLobby").classList.add("hidden");
+    $("btnReturnLobby").classList.remove("hidden");
+    $("btnMobilePlayers").classList.remove("hidden");
+
+    // If resuming a player who already finished all 10 questions in this session
+    if (player.finished || state.completedQuestionIds.size >= QUESTIONS.length) {
+      state.phase = "leaderboard";
+      $("screenGame").classList.add("hidden");
+      $("screenLeaderboard").classList.remove("hidden");
+      renderLeaderboardScreen();
+      return;
+    }
+
+    // Find the first unfinished question (0-based index)
+    let startIdx = 0;
+    for (let i = 0; i < QUESTIONS.length; i++) {
+      if (!state.completedQuestionIds.has(QUESTIONS[i].id)) {
+        startIdx = i;
+        break;
+      }
+    }
+
+    state.phase = "playing";
     $("screenLeaderboard").classList.add("hidden");
     $("screenGame").classList.remove("hidden");
-    $("questionCard").classList.remove("hidden");
-    $("waitingCard").classList.add("hidden");
-    $("btnReturnLobby").classList.remove("hidden");
-    $("btnFastForward").disabled = false;
-    $("btnFastForward").textContent = "Fast-Forward Remaining Players →";
-
     $("hudPlayerBadge").textContent = `Player ${state.mySeat} (You)`;
-    $("hudTotalPlayers").textContent = state.totalPlayers;
-    $("colTotalCount").textContent = state.totalPlayers;
-    $("colTotalCount2").textContent = state.totalPlayers;
-    $("sortByNum").textContent = `Player 1–${state.totalPlayers}`;
 
-    setupBroadcast();
-    if (channel) channel.postMessage({ type: "REQUEST_SYNC", tabId: TAB_ID });
-    broadcastMyState();
-
-    loadRound(0);
+    loadRound(startIdx);
     renderPlayersColumn();
-    startSimulationLoop();
-    SFX.click();
   }
 
   function returnToLobby() {
     window.scrollTo({ top: 0, behavior: "smooth" });
-    stopSimulationLoop();
     stopConfetti();
     state.phase = "lobby";
+    state.mySeat = null;
+    state.clientToken = "";
+    state.pendingSubmission = null;
+    state.sessionChangedDetected = false;
+    $("sessionResetBanner").classList.add("hidden");
     $("screenGame").classList.add("hidden");
     $("screenLeaderboard").classList.add("hidden");
     $("screenLobby").classList.remove("hidden");
     $("btnReturnLobby").classList.add("hidden");
+    $("btnMobilePlayers").classList.add("hidden");
     closeMobileDrawer();
+    pollLeaderboardOnce();
   }
 
+  // ==================== ROUND & SENTENCE TILE LOGIC (UNCHANGED RULES) ====================
   function shuffleGuaranteed(arr) {
     const copy = arr.slice();
     if (copy.length <= 1) return copy;
@@ -190,6 +369,8 @@
     state.attempts = 0;
     state.hintsUsed = 0;
     state.roundLocked = false;
+    state.savingQuestion = false;
+    state.pendingSubmission = null;
     state.placedIds = [];
 
     const q = QUESTIONS[index];
@@ -208,9 +389,12 @@
     const fb = $("feedbackBox");
     fb.classList.add("hidden");
     fb.className = "hidden rounded-xl border-2 p-3.5 text-sm animate-pop";
+    $("saveStatusRow").classList.add("hidden");
+    $("btnRetrySave").classList.add("hidden");
 
     $("btnCheck").classList.remove("hidden");
     $("btnNext").classList.add("hidden");
+    $("btnNext").disabled = false;
     $("btnHint").disabled = false;
 
     const tray = $("answerTray");
@@ -233,9 +417,10 @@
     const wrap = $("roundStepDots");
     wrap.innerHTML = "";
     for (let i = 0; i < QUESTIONS.length; i++) {
+      const qId = QUESTIONS[i].id;
       const dot = document.createElement("div");
       let cls = "h-2.5 rounded-full transition-all ";
-      if (i < state.currentQ || state.phase === "waiting") {
+      if (state.completedQuestionIds.has(qId)) {
         cls += "bg-[#1F5B3C]";
       } else if (i === state.currentQ && state.phase === "playing") {
         cls += "bg-[#A62B22] ring-2 ring-[#E2B256]";
@@ -243,7 +428,7 @@
         cls += "bg-[#DFC9A4]";
       }
       dot.className = cls;
-      dot.title = `Question ${i + 1}`;
+      dot.title = `Question ${qId}`;
       wrap.appendChild(dot);
     }
   }
@@ -454,6 +639,7 @@
     $("qAttemptBadge").textContent = `Current reward: +${net} pts`;
   }
 
+  // ==================== CHECK SENTENCE & AUTO-SAVE TO GOOGLE SHEETS ====================
   function checkSentence() {
     if (state.roundLocked) return;
     if (state.placedIds.length !== state.tiles.length) return;
@@ -472,24 +658,14 @@
       tray.classList.add("tray-correct");
 
       const basePts = state.attempts === 0 ? 100 : (state.attempts === 1 ? 75 : 50);
-      if (state.attempts === 0 && state.hintsUsed === 0) {
+      const isFirstTry = state.attempts === 0 && state.hintsUsed === 0;
+      if (isFirstTry) {
         state.myStreak++;
-        state.myFirstTryCount++;
       } else {
         state.myStreak = 0;
       }
       const streakBonus = state.myStreak >= 2 ? Math.min(30, (state.myStreak - 1) * 10) : 0;
       const earned = Math.max(25, basePts - state.hintsUsed * 10) + streakBonus;
-
-      const me = state.players[state.mySeat - 1];
-      me.score += earned;
-      me.qDone = state.currentQ + 1;
-      me.lastDelta = earned;
-      me.flashUntil = Date.now() + 1300;
-      if (me.qDone >= QUESTIONS.length) {
-        me.finished = true;
-        me.finishTime = Date.now();
-      }
 
       fb.className = "rounded-xl border-2 border-[#1F5B3C] bg-[#EBF7F0] p-3.5 text-sm text-[#143D27] animate-pop";
       $("fbAvatar").src = GAME_IMAGES.charAhMing;
@@ -498,16 +674,23 @@
 
       $("btnCheck").classList.add("hidden");
       $("btnNext").classList.remove("hidden");
-      $("btnNext").textContent = (state.currentQ === QUESTIONS.length - 1)
-        ? "Finish & View Class Progress →"
-        : "Next Question →";
+      $("btnNext").disabled = true;
+      $("btnNext").textContent = "Saving Score...";
       $("btnHint").disabled = true;
 
       SFX.tramDing();
       renderTiles();
-      updateHud();
-      renderPlayersColumn();
-      broadcastMyState();
+
+      // Queue & automatically submit to Google Sheets
+      state.pendingSubmission = {
+        sessionId: state.sessionId,
+        playerNumber: state.mySeat,
+        clientToken: state.clientToken,
+        questionId: q.id,
+        pointsEarned: earned,
+        firstTry: isFirstTry
+      };
+      savePendingSubmission();
     } else {
       state.attempts++;
       state.myStreak = 0;
@@ -532,182 +715,215 @@
     }
   }
 
-  function advanceAfterCorrect() {
-    if (!state.roundLocked) return;
-    if (state.currentQ < QUESTIONS.length - 1) {
-      loadRound(state.currentQ + 1);
-      SFX.click();
-    } else {
-      state.phase = "waiting";
-      renderRoundDots();
-      if (!checkGameEndCondition()) {
-        $("questionCard").classList.add("hidden");
-        $("waitingCard").classList.remove("hidden");
-        const me = state.players[state.mySeat - 1];
-        $("waitPlayerName").textContent = me.name;
-        $("waitMyScore").textContent = `${me.score} pts`;
-        updateWaitingPanel();
-      }
-    }
-  }
+  async function savePendingSubmission() {
+    if (!state.pendingSubmission || state.savingQuestion) return;
 
-  // ==================== 40-PLAYER SIMULATION ENGINE ====================
-  function startSimulationLoop() {
-    stopSimulationLoop();
-    state.simTimer = setInterval(tickSimulation, 350);
-  }
+    state.savingQuestion = true;
+    const statusRow = $("saveStatusRow");
+    const statusText = $("saveStatusText");
+    const retryBtn = $("btnRetrySave");
 
-  function stopSimulationLoop() {
-    if (state.simTimer) {
-      clearInterval(state.simTimer);
-      state.simTimer = null;
-    }
-  }
+    statusRow.classList.remove("hidden");
+    statusText.className = "text-[#8A5812]";
+    statusText.textContent = "Saving progress to Google Sheets...";
+    retryBtn.classList.add("hidden");
+    $("btnNext").disabled = true;
+    $("btnNext").textContent = "Saving Score...";
 
-  function tickSimulation() {
-    if (state.phase !== "playing" && state.phase !== "waiting") return;
-    if (state.mode === "tabs-only" && !state.fastForwarding) return;
-
-    const now = Date.now();
-    let changed = false;
-
-    for (const p of state.players) {
-      if (p.isHuman || p.finished) continue;
-
-      if (state.fastForwarding) {
-        if (Math.random() < 0.45) {
-          completeBotQuestion(p, now);
-          changed = true;
+    try {
+      const res = await API.submitQuestion(state.pendingSubmission);
+      if (!res || !res.ok) {
+        if (res && res.code === "SESSION_CHANGED") {
+          state.sessionChangedDetected = true;
+          $("sessionResetBanner").classList.remove("hidden");
+          throw new Error(res.error || "The teacher started a new session.");
         }
-      } else if (now >= p.nextTickAt) {
-        completeBotQuestion(p, now);
-        changed = true;
+        throw new Error((res && res.error) || "Could not save score to Google Sheets.");
       }
-    }
 
-    if (changed) {
+      const p = res.player;
+      state.myScore = p.score;
+      state.myFirstTryCount = p.firstTryCount;
+      state.completedQuestionIds = new Set(p.completedQuestionIds || []);
+      if (p.finishedAt) state.finishedAt = Date.parse(p.finishedAt) || Date.now();
+      state.pendingSubmission = null;
+
+      if (Array.isArray(res.leaderboard)) {
+        handleServerLeaderboardSnapshot(res.sessionId, res.leaderboard);
+      }
+
+      statusText.className = "text-[#1F5B3C]";
+      statusText.textContent = res.duplicate
+        ? "Already saved to classroom leaderboard ✓"
+        : "Saved to classroom leaderboard ✓";
+      retryBtn.classList.add("hidden");
+
+      const allTenDone = state.completedQuestionIds.size >= QUESTIONS.length;
+      $("btnNext").disabled = false;
+      $("btnNext").textContent = allTenDone
+        ? "View Final Leaderboard →"
+        : "Next Question →";
+
+      renderRoundDots();
       updateHud();
       renderPlayersColumn();
-      if (state.phase === "waiting") updateWaitingPanel();
-      checkGameEndCondition();
+    } catch (err) {
+      statusText.className = "text-[#A62B22]";
+      statusText.textContent = `Save failed: ${err && err.message ? err.message : "Network error"}.`;
+      retryBtn.classList.remove("hidden");
+      $("btnNext").disabled = true;
+      $("btnNext").textContent = "Save Required Before Continuing";
+    } finally {
+      state.savingQuestion = false;
     }
   }
 
-  function completeBotQuestion(p, now) {
-    p.qDone = Math.min(QUESTIONS.length, p.qDone + 1);
-    const roll = Math.random();
-    let pts = 50;
-    if (roll < p.skill) {
-      pts = 100 + (Math.random() < 0.45 ? 10 * Math.floor(1 + Math.random() * 3) : 0);
-    } else if (roll < p.skill + 0.28) {
-      pts = 75;
-    }
-    p.score += pts;
-    p.lastDelta = pts;
-    p.flashUntil = now + 1100;
+  function advanceAfterCorrect() {
+    if (!state.roundLocked || state.savingQuestion || state.pendingSubmission) return;
 
-    if (p.qDone >= QUESTIONS.length) {
-      p.finished = true;
-      p.finishTime = now;
-    } else {
-      const jitter = 0.65 + Math.random() * 0.75;
-      p.nextTickAt = now + p.pace * jitter;
+    if (state.completedQuestionIds.size >= QUESTIONS.length) {
+      state.phase = "leaderboard";
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      closeMobileDrawer();
+      $("screenGame").classList.add("hidden");
+      $("screenLeaderboard").classList.remove("hidden");
+      renderLeaderboardScreen();
+      SFX.fanfare();
+      launchConfetti();
+      pollLeaderboardOnce();
+      return;
     }
-  }
 
-  function fastForwardRemaining() {
-    state.fastForwarding = true;
-    $("btnFastForward").disabled = true;
-    $("btnFastForward").textContent = "Finishing Remaining Classmates...";
+    // Advance to the next unfinished question
+    let nextIdx = state.currentQ + 1;
+    for (let i = 0; i < QUESTIONS.length; i++) {
+      const idx = (state.currentQ + 1 + i) % QUESTIONS.length;
+      if (!state.completedQuestionIds.has(QUESTIONS[idx].id)) {
+        nextIdx = idx;
+        break;
+      }
+    }
+    loadRound(nextIdx);
     SFX.click();
   }
 
-  function checkGameEndCondition() {
-    if (state.phase === "leaderboard" || state.phase === "lobby") return false;
-    const allDone = state.players.length > 0 && state.players.every((p) => p.finished);
-    if (allDone) {
-      stopSimulationLoop();
-      state.phase = "leaderboard";
-      showLeaderboard();
-      return true;
-    }
-    return false;
-  }
-
-  // ==================== RENDER HUD & 40-PLAYER COLUMN ====================
+  // ==================== RENDER HUD & LIVE CLASSROOM COLUMN ====================
   function getRankedPlayers() {
-    return state.players.slice().sort((a, b) => {
+    return state.leaderboard.slice().sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
-      if (b.qDone !== a.qDone) return b.qDone - a.qDone;
-      if (a.finishTime && b.finishTime) return a.finishTime - b.finishTime;
-      return a.id - b.id;
+      if (b.questionsCompleted !== a.questionsCompleted) return b.questionsCompleted - a.questionsCompleted;
+      if (a.finishedAt && b.finishedAt && a.finishedAt !== b.finishedAt) {
+        return a.finishedAt < b.finishedAt ? -1 : 1;
+      }
+      return a.playerNumber - b.playerNumber;
     });
   }
 
   function getRankMap() {
     const ranked = getRankedPlayers();
     const map = new Map();
-    ranked.forEach((p, idx) => map.set(p.id, idx + 1));
+    ranked.forEach((p, idx) => map.set(p.playerNumber, idx + 1));
     return map;
   }
 
   function updateHud() {
-    const me = state.players[state.mySeat - 1];
-    if (!me) return;
     const rankMap = getRankMap();
-    $("hudScore").textContent = me.score;
-    $("hudRank").textContent = `#${rankMap.get(me.id) || 1}`;
+    const activeCount = Math.max(1, state.leaderboard.length);
+    $("hudScore").textContent = state.myScore;
+    $("hudRank").textContent = `#${rankMap.get(state.mySeat) || 1}`;
+    $("hudActivePlayers").textContent = activeCount;
     $("hudStreak").textContent = state.myStreak;
   }
 
-  function updateWaitingPanel() {
-    const doneCount = state.players.filter((p) => p.finished).length;
-    const total = state.players.length;
-    $("waitClassProgressText").textContent = `${doneCount} / ${total} Players Finished`;
-    $("waitClassProgressBar").style.width = `${Math.round((doneCount / total) * 100)}%`;
-  }
-
   function renderPlayersColumn() {
-    const total = state.players.length;
-    const doneCount = state.players.filter((p) => p.finished).length;
+    const activePlayers = state.leaderboard;
+    const activeCount = activePlayers.length;
+    const finishedCount = activePlayers.filter((p) => p.finished || p.questionsCompleted >= QUESTIONS.length).length;
     const rankMap = getRankMap();
     const now = Date.now();
 
-    $("colFinishedCount").textContent = doneCount;
-    $("mobileDoneBadge").textContent = `${doneCount}/${total}`;
-    $("colOverallBar").style.width = `${Math.round((doneCount / total) * 100)}%`;
+    $("colActiveCount").textContent = activeCount;
+    $("colFinishedCount").textContent = finishedCount;
+    $("mobileActiveBadge").textContent = activeCount;
+    const pctDone = activeCount > 0 ? Math.round((finishedCount / activeCount) * 100) : 0;
+    $("colOverallBar").style.width = `${pctDone}%`;
 
-    const me = state.players[state.mySeat - 1];
-    if (me) {
-      const myRank = rankMap.get(me.id);
-      const pct = Math.round((me.qDone / QUESTIONS.length) * 100);
-      $("pinnedMyRow").innerHTML = `
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-2 min-w-0">
-            <span class="inline-flex h-6 min-w-[28px] items-center justify-center rounded-md bg-[#A62B22] px-1.5 text-[11px] font-bold text-[#FFF8E8] tabular-nums">#${myRank}</span>
-            <span class="font-bold text-[#2C1D14] truncate">${me.name}</span>
-            <span class="rounded bg-[#1F5B3C] px-1.5 py-0.5 text-[10px] font-bold text-[#FFF8E8]">YOU</span>
-          </div>
-          <div class="flex items-center gap-2 shrink-0 tabular-nums">
-            <span class="font-semibold text-[#5A3A24]">${me.finished ? "Done ✓" : `Q${me.qDone}/${QUESTIONS.length}`}</span>
-            <span class="font-bold text-[#8E221A]">${me.score} pts</span>
-          </div>
+    // Pinned "YOU" Summary Row
+    const myRank = rankMap.get(state.mySeat) || 1;
+    const myQDone = state.completedQuestionIds.size;
+    const myPct = Math.round((myQDone / QUESTIONS.length) * 100);
+    $("pinnedMyRow").innerHTML = `
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="inline-flex h-6 min-w-[28px] items-center justify-center rounded-md bg-[#A62B22] px-1.5 text-[11px] font-bold text-[#FFF8E8] tabular-nums">#${myRank}</span>
+          <span class="font-bold text-[#2C1D14] truncate">Player ${state.mySeat}</span>
+          <span class="rounded bg-[#1F5B3C] px-1.5 py-0.5 text-[10px] font-bold text-[#FFF8E8]">YOU</span>
         </div>
-        <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#E5D0A8]">
-          <div class="h-full bg-[#A62B22] transition-all duration-300" style="width:${pct}%"></div>
+        <div class="flex items-center gap-2 shrink-0 tabular-nums">
+          <span class="font-semibold text-[#5A3A24]">${myQDone >= QUESTIONS.length ? "Done ✓" : `Q${myQDone}/${QUESTIONS.length}`}</span>
+          <span class="font-bold text-[#8E221A]">${state.myScore} pts</span>
         </div>
-      `;
+      </div>
+      <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#E5D0A8]">
+        <div class="h-full bg-[#A62B22] transition-all duration-300" style="width:${myPct}%"></div>
+      </div>
+    `;
+
+    // Build list: either genuine joined players only (default) OR all 40 seats (marking empty seats explicitly)
+    let displayRows = [];
+    if (state.showEmptySeats) {
+      const byNum = new Map(activePlayers.map((p) => [p.playerNumber, p]));
+      for (let i = 1; i <= MAX_PLAYERS; i++) {
+        displayRows.push(
+          byNum.get(i) || {
+            playerNumber: i,
+            name: `Player ${i}`,
+            empty: true,
+            score: 0,
+            questionsCompleted: 0,
+            finished: false
+          }
+        );
+      }
+      if (state.sortMode === "score") {
+        displayRows.sort((a, b) => {
+          if (Boolean(a.empty) !== Boolean(b.empty)) return a.empty ? 1 : -1;
+          if (b.score !== a.score) return b.score - a.score;
+          if (b.questionsCompleted !== a.questionsCompleted) return b.questionsCompleted - a.questionsCompleted;
+          return a.playerNumber - b.playerNumber;
+        });
+      }
+    } else {
+      displayRows = state.sortMode === "score"
+        ? getRankedPlayers()
+        : activePlayers.slice().sort((a, b) => a.playerNumber - b.playerNumber);
     }
 
-    const displayList = state.sortMode === "score" ? getRankedPlayers() : state.players;
     const listEl = $("playersList");
     const scrollTop = listEl.scrollTop;
 
-    const html = displayList.map((p) => {
-      const rank = rankMap.get(p.id);
-      const isMe = p.id === state.mySeat;
-      const pct = Math.round((p.qDone / QUESTIONS.length) * 100);
-      const flashing = p.flashUntil > now;
+    if (displayRows.length === 0) {
+      listEl.innerHTML = `<div class="p-4 text-center text-xs text-[#7A614E]">Waiting for students to join...</div>`;
+      return;
+    }
+
+    listEl.innerHTML = displayRows.map((p) => {
+      if (p.empty) {
+        return `
+          <div id="prow_${p.playerNumber}" class="px-3 py-1.5 bg-[#FAF5EA]/70 text-xs text-[#9C8773] flex items-center justify-between">
+            <span class="font-medium">${p.name}</span>
+            <span class="text-[11px] italic">Not joined</span>
+          </div>
+        `;
+      }
+
+      const rank = rankMap.get(p.playerNumber) || 1;
+      const isMe = p.playerNumber === state.mySeat;
+      const qDone = p.questionsCompleted || 0;
+      const finished = p.finished || qDone >= QUESTIONS.length;
+      const pct = Math.round((qDone / QUESTIONS.length) * 100);
+      const flashInfo = state.flashMap.get(p.playerNumber);
+      const flashing = flashInfo && flashInfo.until > now;
 
       const rankBadgeCls = rank === 1
         ? "bg-[#D9A229] text-[#24150D]"
@@ -718,55 +934,62 @@
         : "bg-[#EFE1C6] text-[#5A3A24]";
 
       return `
-        <div id="prow_${p.id}" class="px-3 py-2 transition-colors ${isMe ? "bg-[#FFF5DA]" : ""} ${flashing ? "player-row-flash" : ""}">
+        <div id="prow_${p.playerNumber}" class="px-3 py-2 transition-colors ${isMe ? "bg-[#FFF5DA]" : ""} ${flashing ? "player-row-flash" : ""}">
           <div class="flex items-center justify-between gap-2 text-xs">
             <div class="flex items-center gap-2 min-w-0">
               <span class="inline-flex h-5 min-w-[26px] items-center justify-center rounded px-1 text-[11px] font-bold tabular-nums ${rankBadgeCls}">#${rank}</span>
               <span class="font-bold ${isMe ? "text-[#9E241C]" : "text-[#2C1D14]"} truncate">${p.name}</span>
               ${isMe ? `<span class="rounded bg-[#A62B22] px-1.5 py-0.5 text-[10px] font-bold text-white">YOU</span>` : ""}
-              ${!isMe && p.isHuman ? `<span class="rounded bg-[#1F5B3C]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#1F5B3C]">LIVE</span>` : ""}
             </div>
             <div class="flex items-center gap-1.5 shrink-0 tabular-nums">
-              ${flashing && p.lastDelta > 0 ? `<span class="text-[11px] font-bold text-[#1F5B3C]">+${p.lastDelta}</span>` : ""}
+              ${flashing && flashInfo.delta > 0 ? `<span class="text-[11px] font-bold text-[#1F5B3C]">+${flashInfo.delta}</span>` : ""}
               <span class="font-bold text-[#2C1D14]">${p.score} <span class="font-normal text-[#7B624F]">pts</span></span>
             </div>
           </div>
           <div class="mt-1.5 flex items-center gap-2">
             <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-[#EFE1C6]">
-              <div class="h-full transition-all duration-300 ${p.finished ? "bg-[#1F5B3C]" : isMe ? "bg-[#A62B22]" : "bg-[#C8922E]"}" style="width:${pct}%"></div>
+              <div class="h-full transition-all duration-300 ${finished ? "bg-[#1F5B3C]" : isMe ? "bg-[#A62B22]" : "bg-[#C8922E]"}" style="width:${pct}%"></div>
             </div>
-            <span class="w-12 text-right text-[11px] font-semibold tabular-nums ${p.finished ? "text-[#1F5B3C]" : "text-[#7A614E]"}">
-              ${p.finished ? "Done ✓" : `${p.qDone}/${QUESTIONS.length}`}
+            <span class="w-12 text-right text-[11px] font-semibold tabular-nums ${finished ? "text-[#1F5B3C]" : "text-[#7A614E]"}">
+              ${finished ? "Done ✓" : `${qDone}/${QUESTIONS.length}`}
             </span>
           </div>
         </div>
       `;
     }).join("");
 
-    listEl.innerHTML = html;
     listEl.scrollTop = scrollTop;
   }
 
-  // ==================== LEADERBOARD SCREEN ====================
-  function showLeaderboard() {
-    window.scrollTo({ top: 0, behavior: "smooth" });
-    closeMobileDrawer();
-    $("screenGame").classList.add("hidden");
-    $("screenLeaderboard").classList.remove("hidden");
-
+  // ==================== FINAL CLASSROOM LEADERBOARD (REAL PARTICIPANTS ONLY) ====================
+  function renderLeaderboardScreen() {
     const ranked = getRankedPlayers();
+    const totalActive = ranked.length;
+    const totalFinished = ranked.filter((p) => p.finished || p.questionsCompleted >= QUESTIONS.length).length;
     const avatars = [GAME_IMAGES.charAhMing, GAME_IMAGES.charTim, GAME_IMAGES.charMay];
 
-    const podiumOrder = [
-      { idx: 1, medal: "2nd Place", border: "border-[#9AA3AB]", bg: "bg-[#F8F9FA]", badge: "bg-[#7F8A93] text-white", height: "sm:min-h-[168px]" },
-      { idx: 0, medal: "1st Place • Champion!", border: "border-[#D9A229]", bg: "bg-gradient-to-b from-[#FFF9E6] to-[#F9E7B6]", badge: "bg-[#C8922E] text-[#24150D]", height: "sm:min-h-[196px]" },
-      { idx: 2, medal: "3rd Place", border: "border-[#B87442]", bg: "bg-[#FDF5EE]", badge: "bg-[#A86232] text-white", height: "sm:min-h-[154px]" }
-    ];
+    $("lbTotalCount").textContent = totalActive;
+    $("lbLiveBadge").textContent =
+      totalActive > 0 && totalFinished === totalActive
+        ? `All ${totalActive} Participating Students Finished!`
+        : `${totalFinished} of ${totalActive} Participating Students Finished • Live 5s Updates`;
 
-    $("podiumGrid").innerHTML = podiumOrder.map((slot) => {
+    $("lbLiveSubtext").textContent =
+      totalActive > 0 && totalFinished === totalActive
+        ? "Tim, May & Ah Ming applaud every time-traveler in the class!"
+        : "Leaderboard refreshes automatically every 5 seconds as remaining classmates finish.";
+
+    // Podium renders ONLY real participating students (never fake placeholders)
+    const podiumSlots = [
+      { idx: 1, medal: "2nd Place", border: "border-[#9AA3AB]", bg: "bg-[#F8F9FA]", badge: "bg-[#7F8A93] text-white", height: "sm:min-h-[168px]" },
+      { idx: 0, medal: "1st Place • Leader!", border: "border-[#D9A229]", bg: "bg-gradient-to-b from-[#FFF9E6] to-[#F9E7B6]", badge: "bg-[#C8922E] text-[#24150D]", height: "sm:min-h-[196px]" },
+      { idx: 2, medal: "3rd Place", border: "border-[#B87442]", bg: "bg-[#FDF5EE]", badge: "bg-[#A86232] text-white", height: "sm:min-h-[154px]" }
+    ].filter((s) => Boolean(ranked[s.idx]));
+
+    $("podiumGrid").innerHTML = podiumSlots.map((slot) => {
       const p = ranked[slot.idx];
-      if (!p) return "";
-      const isMe = p.id === state.mySeat;
+      const isMe = p.playerNumber === state.mySeat;
+      const done = p.finished || p.questionsCompleted >= QUESTIONS.length;
       return `
         <div class="rounded-2xl border-2 ${slot.border} ${slot.bg} ${slot.height} p-4 flex flex-col items-center justify-center text-center shadow-sm">
           <img src="${avatars[slot.idx]}" alt="Character" class="h-14 w-14 rounded-full border-2 ${slot.border} object-cover shadow mb-2" />
@@ -775,14 +998,20 @@
             ${p.name} ${isMe ? `<span class="text-xs font-sans rounded bg-[#A62B22] px-1.5 py-0.5 text-white align-middle">YOU</span>` : ""}
           </div>
           <div class="mt-0.5 text-xl font-extrabold text-[#A62B22] tabular-nums">${p.score} pts</div>
-          <div class="text-xs text-[#6E5544]">10 / 10 Questions Completed</div>
+          <div class="text-xs text-[#6E5544]">${done ? "10 / 10 Questions Completed" : `Q${p.questionsCompleted} / 10 In Progress`}</div>
         </div>
       `;
     }).join("");
 
-    const myRankIdx = ranked.findIndex((p) => p.id === state.mySeat);
-    const me = ranked[myRankIdx];
-    const elapsedSec = Math.max(1, Math.round(((me.finishTime || Date.now()) - state.gameStartTime) / 1000));
+    // Personal Summary Card
+    const myRankIdx = ranked.findIndex((p) => p.playerNumber === state.mySeat);
+    const me = myRankIdx >= 0 ? ranked[myRankIdx] : {
+      playerNumber: state.mySeat,
+      name: `Player ${state.mySeat}`,
+      score: state.myScore,
+      firstTryCount: state.myFirstTryCount
+    };
+    const elapsedSec = Math.max(1, Math.round(((state.finishedAt || Date.now()) - state.gameStartTime) / 1000));
     const mins = Math.floor(elapsedSec / 60);
     const secs = elapsedSec % 60;
 
@@ -792,21 +1021,23 @@
         <div>
           <div class="text-xs font-bold uppercase tracking-wider text-[#8A5812]">Your Final Result</div>
           <div class="font-heritage text-lg sm:text-xl font-bold text-[#2C1D14]">
-            ${me.name} finished <span class="text-[#A62B22]">#${myRankIdx + 1}</span> out of ${ranked.length} players!
+            ${me.name} is ranked <span class="text-[#A62B22]">#${myRankIdx >= 0 ? myRankIdx + 1 : 1}</span> out of ${Math.max(1, totalActive)} participating ${totalActive === 1 ? "student" : "students"}!
           </div>
         </div>
       </div>
       <div class="flex flex-wrap gap-3 text-xs sm:text-sm font-bold tabular-nums">
         <div class="rounded-lg border border-[#D8BE94] bg-white px-3 py-1.5 text-[#A62B22]">Score: ${me.score} pts</div>
-        <div class="rounded-lg border border-[#D8BE94] bg-white px-3 py-1.5 text-[#1F5B3C]">First-Try: ${state.myFirstTryCount}/10</div>
+        <div class="rounded-lg border border-[#D8BE94] bg-white px-3 py-1.5 text-[#1F5B3C]">First-Try: ${me.firstTryCount}/10</div>
         <div class="rounded-lg border border-[#D8BE94] bg-white px-3 py-1.5 text-[#5A3A24]">Time: ${mins}m ${secs}s</div>
       </div>
     `;
 
+    // Participating Students Standings Table (ZERO fake players)
     $("lbTableBody").innerHTML = ranked.map((p, i) => {
       const rank = i + 1;
-      const isMe = p.id === state.mySeat;
+      const isMe = p.playerNumber === state.mySeat;
       const medalIcon = rank === 1 ? "🥇" : rank === 2 ? "🥈" : rank === 3 ? "🥉" : `#${rank}`;
+      const done = p.finished || p.questionsCompleted >= QUESTIONS.length;
       return `
         <tr class="${isMe ? "bg-[#FFF3D1] font-bold" : "hover:bg-[#FAF3E3]"}">
           <td class="px-3 py-2.5 tabular-nums font-bold text-[#5A3A24]">${medalIcon}</td>
@@ -815,29 +1046,96 @@
             ${isMe ? `<span class="ml-1.5 rounded bg-[#A62B22] px-1.5 py-0.5 text-[10px] font-bold text-white">YOU</span>` : ""}
           </td>
           <td class="px-3 py-2.5">
-            <span class="inline-flex items-center rounded-md bg-[#E7F4EC] px-2 py-0.5 text-xs font-semibold text-[#1F5B3C]">10 / 10 ✓</span>
+            ${done
+              ? `<span class="inline-flex items-center rounded-md bg-[#E7F4EC] px-2 py-0.5 text-xs font-semibold text-[#1F5B3C]">10 / 10 ✓</span>`
+              : `<span class="inline-flex items-center rounded-md bg-[#F6E9CE] px-2 py-0.5 text-xs font-semibold text-[#8A5812]">Q${p.questionsCompleted} / 10 Playing</span>`
+            }
           </td>
           <td class="px-3 py-2.5 text-right font-extrabold tabular-nums ${isMe ? "text-[#A62B22]" : "text-[#2C1D14]"}">${p.score} pts</td>
         </tr>
       `;
     }).join("");
 
-    $("panelReview").innerHTML = QUESTIONS.map((q) => `
-      <div class="flex gap-3 rounded-xl border border-[#DBC49C] bg-[#FFFDF8] p-3">
-        <img src="${q.image}" alt="Round ${q.id}" class="h-16 w-28 shrink-0 rounded-lg border border-[#C8922E] object-cover" />
-        <div class="min-w-0">
-          <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-            <span class="rounded bg-[#2D1D14] px-1.5 py-0.5 text-[#FFF5DD]">Q${q.id}</span>
-            <span class="rounded bg-[#E7F4EC] px-1.5 py-0.5 text-[#1F5B3C]">${q.vocab}</span>
+    // Review All 10 Sentences
+    if (!$("panelReview").dataset.rendered) {
+      $("panelReview").innerHTML = QUESTIONS.map((q) => `
+        <div class="flex gap-3 rounded-xl border border-[#DBC49C] bg-[#FFFDF8] p-3">
+          <img src="${q.image}" alt="Round ${q.id}" class="h-16 w-28 shrink-0 rounded-lg border border-[#C8922E] object-cover" />
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+              <span class="rounded bg-[#2D1D14] px-1.5 py-0.5 text-[#FFF5DD]">Q${q.id}</span>
+              <span class="rounded bg-[#E7F4EC] px-1.5 py-0.5 text-[#1F5B3C]">${q.vocab}</span>
+            </div>
+            <div class="mt-1 font-bold text-sm text-[#2C1D14]">${q.accepted[0]}</div>
+            <div class="mt-0.5 text-xs text-[#6E5544]">${q.structure}</div>
           </div>
-          <div class="mt-1 font-bold text-sm text-[#2C1D14]">${q.accepted[0]}</div>
-          <div class="mt-0.5 text-xs text-[#6E5544]">${q.structure}</div>
         </div>
-      </div>
-    `).join("");
+      `).join("");
+      $("panelReview").dataset.rendered = "1";
+    }
+  }
 
-    SFX.fanfare();
-    launchConfetti();
+  // ==================== TEACHER PROTECTED RESET ====================
+  function showTeacherStatus(ok, msg) {
+    const box = $("teacherStatusBox");
+    box.textContent = msg;
+    box.className = ok
+      ? "rounded-xl border-2 border-[#1F5B3C] bg-[#EBF7F0] px-3.5 py-2.5 text-xs font-semibold text-[#143D27]"
+      : "rounded-xl border-2 border-[#A62B22] bg-[#FDEEEB] px-3.5 py-2.5 text-xs font-semibold text-[#7D1D17]";
+    box.classList.remove("hidden");
+  }
+
+  async function runTeacherReset(scope) {
+    const secret = $("inputTeacherSecret").value.trim();
+    if (!secret) {
+      showTeacherStatus(false, "Please enter your teacher passcode first.");
+      return;
+    }
+
+    let seatNum = null;
+    if (scope === "seat") {
+      seatNum = Number($("inputReleaseSeat").value.trim());
+      if (!Number.isInteger(seatNum) || seatNum < 1 || seatNum > MAX_PLAYERS) {
+        showTeacherStatus(false, `Enter a valid seat number from 1 to ${MAX_PLAYERS} to release.`);
+        return;
+      }
+    }
+
+    $("btnTeacherResetAll").disabled = true;
+    $("btnTeacherReleaseSeat").disabled = true;
+    showTeacherStatus(true, "Sending request to Google Apps Script...");
+
+    try {
+      const res = await API.teacherReset({
+        teacherSecret: secret,
+        scope,
+        playerNumber: seatNum
+      });
+      if (!res || !res.ok) {
+        throw new Error((res && res.error) || "Teacher reset rejected.");
+      }
+
+      $("inputTeacherSecret").value = "";
+      if (scope === "all") {
+        showTeacherStatus(true, `New classroom session started! Session ID: ${res.sessionId}. All 40 seats cleared.`);
+        state.sessionId = res.sessionId;
+        state.leaderboard = [];
+        if (state.phase !== "lobby") {
+          returnToLobby();
+        } else {
+          pollLeaderboardOnce();
+        }
+      } else {
+        showTeacherStatus(true, `Player ${res.releasedSeat} seat has been released.`);
+        $("inputReleaseSeat").value = "";
+        pollLeaderboardOnce();
+      }
+    } catch (err) {
+      showTeacherStatus(false, err && err.message ? err.message : "Reset failed.");
+    } finally {
+      $("btnTeacherResetAll").disabled = false;
+      $("btnTeacherReleaseSeat").disabled = false;
+    }
   }
 
   // ==================== CONFETTI CELEBRATION ====================
@@ -898,7 +1196,7 @@
     }
   }
 
-  // ==================== MOBILE DRAWER FOR 40-PLAYER COLUMN ====================
+  // ==================== MOBILE DRAWER ====================
   function openMobileDrawer() {
     const col = $("playersColumn");
     col.classList.remove("hidden");
@@ -917,20 +1215,19 @@
 
   // ==================== EVENT WIRING ====================
   function bindEvents() {
-    $("selectClassSize").addEventListener("change", (e) => {
-      populateSeatDropdown(parseInt(e.target.value, 10) || 40);
-    });
-
-    $("btnStartGame").addEventListener("click", startGame);
+    $("joinForm").addEventListener("submit", handleJoinSubmit);
+    $("btnLobbyRefresh").addEventListener("click", pollLeaderboardOnce);
+    $("btnLbRefresh").addEventListener("click", pollLeaderboardOnce);
     $("btnReturnLobby").addEventListener("click", returnToLobby);
     $("btnPlayAgain").addEventListener("click", returnToLobby);
+    $("btnBannerRejoin").addEventListener("click", returnToLobby);
 
     $("btnUndo").addEventListener("click", undoLastTile);
     $("btnClear").addEventListener("click", clearEditableTiles);
     $("btnHint").addEventListener("click", useHint);
     $("btnCheck").addEventListener("click", checkSentence);
     $("btnNext").addEventListener("click", advanceAfterCorrect);
-    $("btnFastForward").addEventListener("click", fastForwardRemaining);
+    $("btnRetrySave").addEventListener("click", savePendingSubmission);
 
     const tray = $("answerTray");
     tray.addEventListener("dragover", (e) => {
@@ -948,17 +1245,23 @@
       if (draggedId) reorderOrInsertTile(draggedId, state.placedIds.length);
     });
 
-    $("sortByNum").addEventListener("click", () => {
-      state.sortMode = "number";
-      $("sortByNum").className = "rounded-md bg-[#C8922E] px-2.5 py-1 text-[#24150D] transition cursor-pointer";
-      $("sortByScore").className = "rounded-md px-2.5 py-1 text-[#EAD4AF] hover:text-white transition cursor-pointer";
+    $("sortByScore").addEventListener("click", () => {
+      state.sortMode = "score";
+      $("sortByScore").className = "rounded-md bg-[#C8922E] px-2 py-1 text-[#24150D] transition cursor-pointer";
+      $("sortByNum").className = "rounded-md px-2 py-1 text-[#EAD4AF] hover:text-white transition cursor-pointer";
       renderPlayersColumn();
     });
 
-    $("sortByScore").addEventListener("click", () => {
-      state.sortMode = "score";
-      $("sortByScore").className = "rounded-md bg-[#C8922E] px-2.5 py-1 text-[#24150D] transition cursor-pointer";
-      $("sortByNum").className = "rounded-md px-2.5 py-1 text-[#EAD4AF] hover:text-white transition cursor-pointer";
+    $("sortByNum").addEventListener("click", () => {
+      state.sortMode = "number";
+      $("sortByNum").className = "rounded-md bg-[#C8922E] px-2 py-1 text-[#24150D] transition cursor-pointer";
+      $("sortByScore").className = "rounded-md px-2 py-1 text-[#EAD4AF] hover:text-white transition cursor-pointer";
+      renderPlayersColumn();
+    });
+
+    $("btnToggleEmptySeats").addEventListener("click", () => {
+      state.showEmptySeats = !state.showEmptySeats;
+      $("btnToggleEmptySeats").textContent = state.showEmptySeats ? "All 1–40" : "Joined Only";
       renderPlayersColumn();
     });
 
@@ -977,6 +1280,26 @@
     $("grammarModal").addEventListener("click", (e) => {
       if (e.target === $("grammarModal")) $("grammarModal").classList.add("hidden");
     });
+
+    $("btnTeacher").addEventListener("click", () => {
+      $("teacherStatusBox").classList.add("hidden");
+      $("teacherModal").classList.remove("hidden");
+    });
+    $("btnCloseTeacher").addEventListener("click", () => {
+      $("inputTeacherSecret").value = "";
+      $("teacherModal").classList.add("hidden");
+    });
+    $("teacherModal").addEventListener("click", (e) => {
+      if (e.target === $("teacherModal")) {
+        $("inputTeacherSecret").value = "";
+        $("teacherModal").classList.add("hidden");
+      }
+    });
+    $("teacherResetForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      runTeacherReset("all");
+    });
+    $("btnTeacherReleaseSeat").addEventListener("click", () => runTeacherReset("seat"));
 
     $("btnMobilePlayers").addEventListener("click", openMobileDrawer);
     $("btnCloseMobilePlayers").addEventListener("click", closeMobileDrawer);
@@ -998,8 +1321,11 @@
 
     document.addEventListener("keydown", (e) => {
       if (state.phase !== "playing") return;
-      if (!$("grammarModal").classList.contains("hidden")) {
-        if (e.key === "Escape") $("grammarModal").classList.add("hidden");
+      if (!$("grammarModal").classList.contains("hidden") || !$("teacherModal").classList.contains("hidden")) {
+        if (e.key === "Escape") {
+          $("grammarModal").classList.add("hidden");
+          $("teacherModal").classList.add("hidden");
+        }
         return;
       }
       if (e.key === "Backspace") {
@@ -1020,6 +1346,6 @@
     });
   }
 
-  populateSeatDropdown(40);
   bindEvents();
+  startPolling();
 })();
