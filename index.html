@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Old Hong Kong: 100 Years Ago — Sentence-Making Game</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2714%27 fill=%27%23A62B22%27 stroke=%27%23D9A94E%27 stroke-width=%274%27/%3E%3Ctext x=%2732%27 y=%2744%27 text-anchor=%27middle%27 font-family=%27Georgia,serif%27 font-size=%2734%27 font-weight=%27bold%27 fill=%27%23FFF6DF%27%3E%E6%B8%AF%3C/text%3E%3C/svg%3E" />
+  <meta name="description" content="Interactive 40-player Old Hong Kong 100 Years Ago English sentence-making classroom game." />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body class="antialiased">
+  <div id="bgLayer" class="hk-bg-layer"></div>
+  <div class="hk-bg-wash"></div>
+  <canvas id="confettiCanvas"></canvas>
+
+  <!-- Top Heritage Header Bar -->
+  <header class="sticky top-0 z-30 border-b-2 border-[#C9A66B] bg-[#2D1D14]/95 text-[#FFF7E6] shadow-md backdrop-blur-sm">
+    <div class="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-5">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-2 border-[#D9A94E] bg-[#A62B22] font-heritage text-lg font-bold text-[#FFF6DF] shadow-inner">
+          港
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h1 class="font-heritage text-base sm:text-lg font-bold tracking-wide text-[#FFF5DD] truncate">
+              Old Hong Kong: 100 Years Ago
+            </h1>
+            <span class="hidden sm:inline-block rounded-md border border-[#D9A94E]/60 bg-[#1F5B3C] px-2 py-0.5 text-xs font-semibold text-[#F6EBD2]">
+              Unit 5 • Now &amp; Then
+            </span>
+          </div>
+          <p class="text-xs text-[#DFC8A0] truncate">
+            Sentence-Making Classroom Adventure • 10 Rounds • 40 Players Live
+          </p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button id="btnGrammarRef" type="button" class="rounded-lg border border-[#D9A94E]/60 bg-[#462E20] px-2.5 py-1.5 text-xs font-semibold text-[#FCECD0] hover:bg-[#5A3C2A] transition cursor-pointer">
+          Grammar Guide
+        </button>
+        <button id="btnSound" type="button" title="Toggle Sound Effects" class="rounded-lg border border-[#D9A94E]/60 bg-[#462E20] px-2.5 py-1.5 text-xs font-semibold text-[#FCECD0] hover:bg-[#5A3C2A] transition cursor-pointer">
+          Sound: ON
+        </button>
+        <button id="btnMobilePlayers" type="button" class="lg:hidden rounded-lg border border-[#D9A94E] bg-[#1F5B3C] px-2.5 py-1.5 text-xs font-bold text-[#FFF8E8] hover:bg-[#2A724C] transition cursor-pointer">
+          Players (<span id="mobileDoneBadge">0/40</span>)
+        </button>
+        <button id="btnReturnLobby" type="button" class="hidden rounded-lg border border-[#D9A94E]/50 bg-[#7D1D17] px-2.5 py-1.5 text-xs font-semibold text-[#FFF4DF] hover:bg-[#9C251D] transition cursor-pointer">
+          New Game
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="mx-auto max-w-[1440px] px-3 py-4 sm:px-5 sm:py-5">
+    <!-- ==================== SCREEN 1: START / LOBBY SCREEN ==================== -->
+    <section id="screenLobby" class="mx-auto max-w-5xl">
+      <div class="hk-plaque overflow-hidden rounded-2xl">
+        <div class="relative overflow-hidden bg-[#2C1D14]">
+          <img id="lobbyHeroImg" src="images/bg_old_hk_hero.webp" alt="Old Hong Kong 100 Years Ago with Tim, May, and Ah Ming" class="h-[230px] sm:h-[330px] w-full object-cover object-center" />
+          <div class="absolute inset-0 bg-gradient-to-t from-[#1C1009]/95 via-[#1C1009]/60 to-transparent"></div>
+
+          <div class="hidden sm:flex absolute top-4 left-4 flex-col items-center rounded-lg border-2 border-[#E3B55B] bg-[#9E241C]/95 px-2.5 py-3 text-[#FFF4DC] shadow-lg">
+            <span class="font-heritage text-base font-bold leading-snug">老</span>
+            <span class="font-heritage text-base font-bold leading-snug">香</span>
+            <span class="font-heritage text-base font-bold leading-snug">港</span>
+            <span class="my-1 h-px w-4 bg-[#E3B55B]/70"></span>
+            <span class="text-[11px] font-bold tracking-wider text-[#F7DC9F]">1926</span>
+          </div>
+
+          <div class="absolute bottom-0 inset-x-0 p-4 sm:p-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <div class="inline-flex items-center gap-2 rounded-md border border-[#E2B256]/70 bg-[#1F5B3C]/90 px-2.5 py-1 text-xs font-bold text-[#FFF6E0] mb-2">
+                <span>10 Illustrated Questions</span>
+                <span>•</span>
+                <span>Up to 40 Players Simultaneously</span>
+              </div>
+              <h2 class="font-heritage text-2xl sm:text-3xl font-bold text-[#FFF8E8] drop-shadow">
+                Time-Travel to Old Hong Kong!
+              </h2>
+              <p class="mt-1 max-w-2xl text-xs sm:text-sm text-[#F1DEC0]">
+                Join our three time-travel friends from 100 years ago! Look at each vintage Hong Kong picture and reassemble the English sentence using the target grammar and vocabulary.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="p-4 sm:p-6 space-y-5">
+          <div>
+            <h3 class="font-heritage text-sm font-bold uppercase tracking-wider text-[#7C4E29] mb-2.5">
+              Meet Your Time-Travel Guides
+            </h3>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="flex items-center gap-3 rounded-xl border border-[#DBC49C] bg-[#FFFDF7] p-3">
+                <img id="lobbyCharBoy" src="images/char_tim.webp" alt="Tim" class="h-14 w-14 shrink-0 rounded-full border-2 border-[#256A46] object-cover shadow-sm" />
+                <div class="min-w-0">
+                  <div class="font-bold text-sm text-[#2C1D14]">Tim <span class="text-xs font-normal text-[#1F5B3C]">(Explorer)</span></div>
+                  <p class="text-xs text-[#6A503E] leading-snug">Curious time-traveler asking about supermarkets, smartphones &amp; air-cons!</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-3 rounded-xl border border-[#DBC49C] bg-[#FFFDF7] p-3">
+                <img id="lobbyCharGirl" src="images/char_may.webp" alt="May" class="h-14 w-14 shrink-0 rounded-full border-2 border-[#256A46] object-cover shadow-sm" />
+                <div class="min-w-0">
+                  <div class="font-bold text-sm text-[#2C1D14]">May <span class="text-xs font-normal text-[#1F5B3C]">(Explorer)</span></div>
+                  <p class="text-xs text-[#6A503E] leading-snug">Spots old Tong Lau shops &amp; trams with her binoculars!</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-3 rounded-xl border border-[#DBC49C] bg-[#FFFDF7] p-3">
+                <img id="lobbyCharHkBoy" src="images/char_ah_ming.webp" alt="Ah Ming" class="h-14 w-14 shrink-0 rounded-full border-2 border-[#A62B22] object-cover shadow-sm" />
+                <div class="min-w-0">
+                  <div class="font-bold text-sm text-[#2C1D14]">Ah Ming <span class="text-xs font-normal text-[#A62B22]">(1926 Host)</span></div>
+                  <p class="text-xs text-[#6A503E] leading-snug">Welcomes you to 1920s Hong Kong and explains how everybody lived!</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-[#DBC49C] bg-[#F6E9CE]/75 p-3.5">
+            <div class="text-xs font-bold uppercase tracking-wider text-[#7C4E29] mb-2">
+              Target Sentence Structures (Unit 5: Now and Then)
+            </div>
+            <div class="flex flex-wrap gap-2 text-xs font-semibold">
+              <span class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-2.5 py-1 text-[#2C1D14]">Was/Were there any/a/an ... 100 years ago?</span>
+              <span class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-2.5 py-1 text-[#1F5B3C]">Yes, there was/were. / No, there wasn't/weren't.</span>
+              <span class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-2.5 py-1 text-[#2C1D14]">Did anybody ... 100 years ago?</span>
+              <span class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-2.5 py-1 text-[#9E241C]">Nobody ...</span>
+              <span class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-2.5 py-1 text-[#8C5A16]">Everybody ...</span>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end pt-1">
+            <div class="md:col-span-3">
+              <label for="selectSeat" class="block text-xs font-bold uppercase tracking-wider text-[#6E5544] mb-1">
+                Choose Your Seat
+              </label>
+              <select id="selectSeat" class="w-full rounded-xl border-2 border-[#C7A46B] bg-[#FFFDF8] px-3 py-2.5 text-sm font-bold text-[#2C1D14] focus:border-[#1F5B3C] focus:outline-none cursor-pointer"></select>
+            </div>
+
+            <div class="md:col-span-3">
+              <label for="selectClassSize" class="block text-xs font-bold uppercase tracking-wider text-[#6E5544] mb-1">
+                Classroom Size
+              </label>
+              <select id="selectClassSize" class="w-full rounded-xl border-2 border-[#C7A46B] bg-[#FFFDF8] px-3 py-2.5 text-sm font-bold text-[#2C1D14] focus:border-[#1F5B3C] focus:outline-none cursor-pointer">
+                <option value="40" selected>40 Players (Full Class)</option>
+                <option value="30">30 Players</option>
+                <option value="20">20 Players</option>
+                <option value="10">10 Players</option>
+              </select>
+            </div>
+
+            <div class="md:col-span-3">
+              <label for="selectMode" class="block text-xs font-bold uppercase tracking-wider text-[#6E5544] mb-1">
+                Multiplayer Mode
+              </label>
+              <select id="selectMode" class="w-full rounded-xl border-2 border-[#C7A46B] bg-[#FFFDF8] px-3 py-2.5 text-sm font-bold text-[#2C1D14] focus:border-[#1F5B3C] focus:outline-none cursor-pointer">
+                <option value="live-sim" selected>Live Class + Multi-Tab</option>
+                <option value="fast-sim">Fast Pace Class + Multi-Tab</option>
+                <option value="tabs-only">Multi-Tab Humans Only</option>
+              </select>
+            </div>
+
+            <div class="md:col-span-3">
+              <button id="btnStartGame" type="button" class="hk-sign-red w-full rounded-xl px-5 py-2.5 text-base font-bold tracking-wide hover:brightness-110 active:scale-[0.99] transition cursor-pointer">
+                Start Game →
+              </button>
+            </div>
+          </div>
+
+          <p class="text-xs text-[#6E5544] flex flex-wrap items-center justify-between gap-2 border-t border-[#E4D1B0] pt-3">
+            <span>Tip: Open this page in multiple browser tabs and pick different seats (Player 1, Player 2, ...) to play together live!</span>
+            <span class="font-semibold text-[#1F5B3C]">Game ends &amp; shows the Leaderboard once ALL players finish all 10 questions.</span>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SCREEN 2: ACTIVE GAME + 40-PLAYER COLUMN ==================== -->
+    <section id="screenGame" class="hidden">
+      <div class="flex flex-col lg:flex-row gap-4 items-start">
+        <div class="flex-1 min-w-0 w-full space-y-4">
+          <div class="hk-plaque rounded-2xl p-3.5 sm:p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div class="flex items-center gap-2.5">
+                <span id="hudPlayerBadge" class="hk-sign-jade rounded-lg px-2.5 py-1 text-xs font-bold">Player 1 (You)</span>
+                <span id="hudRoundText" class="font-heritage text-base sm:text-lg font-bold text-[#2C1D14]">Question 1 of 10</span>
+              </div>
+              <div class="flex items-center gap-3 text-xs sm:text-sm font-bold">
+                <div class="rounded-lg border border-[#D4B684] bg-[#FFF8E8] px-2.5 py-1 text-[#8A5812] tabular-nums">
+                  Score: <span id="hudScore">0</span> pts
+                </div>
+                <div class="rounded-lg border border-[#D4B684] bg-[#FFF8E8] px-2.5 py-1 text-[#1F5B3C] tabular-nums">
+                  Rank: <span id="hudRank">#1</span> / <span id="hudTotalPlayers">40</span>
+                </div>
+                <div id="hudStreakWrap" class="hidden sm:block rounded-lg border border-[#D4B684] bg-[#FDECEB] px-2.5 py-1 text-[#A62B22] tabular-nums">
+                  Streak: <span id="hudStreak">0</span>
+                </div>
+              </div>
+            </div>
+            <div id="roundStepDots" class="grid grid-cols-10 gap-1.5"></div>
+          </div>
+
+          <div id="questionCard" class="hk-plaque rounded-2xl p-3.5 sm:p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="rounded-md bg-[#A62B22] px-2.5 py-1 text-xs font-bold text-[#FFF8E8]">
+                  Structure: <span id="qStructureLabel"></span>
+                </span>
+                <span class="rounded-md border border-[#1F5B3C]/35 bg-[#E7F4EC] px-2.5 py-1 text-xs font-bold text-[#1A4E33]">
+                  Vocab: <span id="qVocabLabel"></span>
+                </span>
+              </div>
+              <span id="qAttemptBadge" class="text-xs font-semibold text-[#6E5544]">First try: +100 pts</span>
+            </div>
+
+            <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-center">
+              <div class="xl:col-span-7">
+                <div class="hk-picture-frame">
+                  <img id="qImage" src="images/round1_supermarket.webp" alt="Old Hong Kong scene" class="w-full aspect-[16/9] object-cover rounded-[10px] block bg-[#3A2518]" />
+                </div>
+              </div>
+
+              <div class="xl:col-span-5 flex flex-col justify-between gap-3 h-full">
+                <div class="rounded-xl border-2 border-[#D8BE94] bg-[#FFFDF8] p-3.5 shadow-sm">
+                  <div class="flex items-start gap-3">
+                    <img id="qSpeakerAvatar" src="images/char_tim.webp" alt="Speaker" class="h-14 w-14 shrink-0 rounded-full border-2 border-[#C8922E] object-cover shadow-sm" />
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-2">
+                        <span id="qSpeakerName" class="font-bold text-sm text-[#2C1D14]">Tim</span>
+                        <span id="qSpeakerRole" class="rounded bg-[#F3E5C8] px-1.5 py-0.5 text-[11px] font-semibold text-[#7C4E29]">Asks Ah Ming</span>
+                      </div>
+                      <p id="qCueText" class="mt-1 text-sm font-medium text-[#3C281C] leading-relaxed"></p>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="rounded-xl border border-[#DEC9A4] bg-[#F7ECDA] p-3 text-xs text-[#5A3E2B]">
+                  <span class="font-bold text-[#8E221A]">Task:</span>
+                  <span id="qInstruction">Tap or drag the word tiles below to build the sentence!</span>
+                </div>
+
+                <div id="feedbackBox" class="hidden rounded-xl border-2 p-3.5 text-sm animate-pop">
+                  <div class="flex items-start gap-3">
+                    <img id="fbAvatar" src="images/char_ah_ming.webp" alt="Guide" class="h-11 w-11 shrink-0 rounded-full border-2 border-[#C8922E] object-cover" />
+                    <div class="min-w-0 flex-1">
+                      <div id="fbTitle" class="font-heritage font-bold text-base"></div>
+                      <p id="fbMessage" class="mt-0.5 text-xs sm:text-sm leading-snug"></p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <label class="text-xs font-bold uppercase tracking-wider text-[#6E5544]">
+                  Your Sentence <span class="font-normal normal-case text-[#856B57]">(click a placed word to remove it)</span>
+                </label>
+                <div class="flex items-center gap-2">
+                  <button id="btnUndo" type="button" class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-2.5 py-1 text-xs font-bold text-[#5A3A24] hover:bg-[#F6E9CE] transition cursor-pointer disabled:opacity-40">
+                    Undo
+                  </button>
+                  <button id="btnClear" type="button" class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-2.5 py-1 text-xs font-bold text-[#5A3A24] hover:bg-[#F6E9CE] transition cursor-pointer disabled:opacity-40">
+                    Clear
+                  </button>
+                  <button id="btnHint" type="button" class="rounded-lg border border-[#C8922E] bg-[#FFF5DC] px-2.5 py-1 text-xs font-bold text-[#8A5812] hover:bg-[#FCE8BA] transition cursor-pointer disabled:opacity-40">
+                    Hint (-10 pts)
+                  </button>
+                </div>
+              </div>
+
+              <div id="answerTray" class="answer-tray flex flex-wrap items-center gap-2 p-3">
+                <span id="trayPlaceholder" class="text-sm italic text-[#8D745E] select-none px-1">
+                  Tap the scrambled word tiles below to assemble the sentence...
+                </span>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <div class="text-xs font-bold uppercase tracking-wider text-[#6E5544]">
+                Word Tiles
+              </div>
+              <div id="wordBank" class="flex flex-wrap items-center gap-2.5 rounded-xl border border-[#DFC9A4] bg-[#FFFDF7]/90 p-3.5 min-h-[68px]"></div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-[#E6D3B3]">
+              <div class="text-xs text-[#6E5544]">
+                Shortcuts: <kbd class="rounded border border-[#C7A46B] bg-[#FFFDF8] px-1.5 py-0.5 font-mono text-[11px]">Backspace</kbd> undo • <kbd class="rounded border border-[#C7A46B] bg-[#FFFDF8] px-1.5 py-0.5 font-mono text-[11px]">Enter</kbd> check / next
+              </div>
+              <div class="flex items-center gap-2.5">
+                <button id="btnCheck" type="button" class="hk-sign-jade rounded-xl px-6 py-2.5 text-sm sm:text-base font-bold hover:brightness-110 active:scale-[0.99] transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed">
+                  Check Sentence
+                </button>
+                <button id="btnNext" type="button" class="hidden hk-sign-red rounded-xl px-6 py-2.5 text-sm sm:text-base font-bold hover:brightness-110 active:scale-[0.99] transition cursor-pointer">
+                  Next Question →
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="waitingCard" class="hidden hk-plaque rounded-2xl p-6 text-center space-y-5 animate-pop">
+            <div class="flex justify-center -space-x-3">
+              <img id="waitCharBoy" src="images/char_tim.webp" alt="Tim" class="h-16 w-16 rounded-full border-2 border-[#256A46] object-cover shadow-md animate-float" />
+              <img id="waitCharGirl" src="images/char_may.webp" alt="May" class="h-16 w-16 rounded-full border-2 border-[#256A46] object-cover shadow-md animate-float" style="animation-delay:0.4s" />
+              <img id="waitCharHkBoy" src="images/char_ah_ming.webp" alt="Ah Ming" class="h-16 w-16 rounded-full border-2 border-[#A62B22] object-cover shadow-md animate-float" style="animation-delay:0.8s" />
+            </div>
+            <div>
+              <span class="inline-block rounded-md bg-[#1F5B3C] px-3 py-1 text-xs font-bold text-[#FFF8E8] mb-2">
+                All 10 Questions Completed!
+              </span>
+              <h2 class="font-heritage text-2xl sm:text-3xl font-bold text-[#2C1D14]">
+                Fantastic Work, <span id="waitPlayerName">Player 1</span>!
+              </h2>
+              <p class="mt-1.5 text-sm text-[#5F4635]">
+                Your final score is <strong id="waitMyScore" class="text-[#A62B22]">0 pts</strong>. Watching the rest of the class finish all 10 questions before revealing the official Leaderboard...
+              </p>
+            </div>
+
+            <div class="mx-auto max-w-md space-y-2">
+              <div class="flex justify-between text-xs font-bold text-[#5A3A24]">
+                <span>Class Completion</span>
+                <span id="waitClassProgressText" class="tabular-nums">1 / 40 Players Finished</span>
+              </div>
+              <div class="h-3.5 w-full overflow-hidden rounded-full border border-[#C7A46B] bg-[#EFE0BE]">
+                <div id="waitClassProgressBar" class="h-full bg-gradient-to-r from-[#1F5B3C] to-[#C8922E] transition-all duration-300" style="width: 5%"></div>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button id="btnFastForward" type="button" class="hk-sign-red rounded-xl px-5 py-2.5 text-sm font-bold hover:brightness-110 transition cursor-pointer">
+                Fast-Forward Remaining Players →
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- RIGHT COLUMN: Dedicated 40-Player Live Progress & Ongoing Score Column -->
+        <aside id="playersColumn" class="hidden lg:flex flex-col w-full lg:w-[335px] xl:w-[360px] shrink-0 hk-plaque rounded-2xl overflow-hidden lg:sticky lg:top-[72px] lg:max-h-[calc(100vh-92px)]">
+          <div class="border-b-2 border-[#D8C19B] bg-[#2D1D14] px-4 py-3 text-[#FFF7E6]">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h2 class="font-heritage text-base font-bold text-[#FFF5DD]">
+                  Live Classroom (<span id="colTotalCount">40</span>)
+                </h2>
+                <p class="text-xs text-[#DFC8A0] tabular-nums">
+                  <span id="colFinishedCount">0</span> / <span id="colTotalCount2">40</span> Finished all 10 Qs
+                </p>
+              </div>
+              <button id="btnCloseMobilePlayers" type="button" class="lg:hidden rounded-lg border border-[#D9A94E]/60 px-2 py-1 text-xs font-bold text-[#FFF4DC]">
+                Close
+              </button>
+            </div>
+
+            <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#4A3224]">
+              <div id="colOverallBar" class="h-full bg-gradient-to-r from-[#389E68] to-[#E6B34C] transition-all duration-300" style="width: 0%"></div>
+            </div>
+
+            <div class="mt-2.5 flex items-center justify-between gap-1.5">
+              <div class="inline-flex rounded-lg bg-[#422B1E] p-0.5 text-xs font-bold">
+                <button id="sortByNum" type="button" class="rounded-md bg-[#C8922E] px-2.5 py-1 text-[#24150D] transition cursor-pointer">
+                  Player 1–40
+                </button>
+                <button id="sortByScore" type="button" class="rounded-md px-2.5 py-1 text-[#EAD4AF] hover:text-white transition cursor-pointer">
+                  Top Score
+                </button>
+              </div>
+              <button id="btnJumpToMe" type="button" class="rounded-md border border-[#D9A94E]/60 bg-[#1F5B3C] px-2.5 py-1 text-xs font-bold text-[#FFF8E8] hover:bg-[#2A724C] transition cursor-pointer">
+                Find Me
+              </button>
+            </div>
+          </div>
+
+          <div id="pinnedMyRow" class="border-b-2 border-[#D8BE94] bg-[#FBF0D4] px-3 py-2 text-xs"></div>
+          <div id="playersList" class="hk-scroll flex-1 overflow-y-auto divide-y divide-[#E7D6B8] bg-[#FFFDF8]"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== SCREEN 3: FINAL 40-PLAYER LEADERBOARD ==================== -->
+    <section id="screenLeaderboard" class="hidden mx-auto max-w-5xl space-y-5 animate-pop">
+      <div class="hk-plaque overflow-hidden rounded-2xl">
+        <div class="relative overflow-hidden bg-[#2C1D14]">
+          <img id="lbHeroImg" src="images/bg_old_hk_hero.webp" alt="Old Hong Kong Celebration" class="h-[175px] sm:h-[215px] w-full object-cover object-center opacity-55" />
+          <div class="absolute inset-0 bg-gradient-to-t from-[#24150D] via-[#24150D]/60 to-transparent"></div>
+          <div class="absolute inset-0 flex flex-col items-center justify-center p-4 text-center">
+            <span class="rounded-md border border-[#E5B85B] bg-[#A62B22] px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#FFF7E6] mb-2">
+              All Players Finished All 10 Questions!
+            </span>
+            <h2 class="font-heritage text-2xl sm:text-4xl font-bold text-[#FFF8E8] drop-shadow">
+              Old Hong Kong Grand Leaderboard
+            </h2>
+            <p class="mt-1 text-xs sm:text-sm text-[#EAD5B4]">
+              Tim, May &amp; Ah Ming applaud every time-traveler in the class!
+            </p>
+          </div>
+        </div>
+
+        <div class="p-4 sm:p-6 space-y-6">
+          <div id="podiumGrid" class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"></div>
+          <div id="mySummaryCard" class="rounded-xl border-2 border-[#C8922E] bg-[#FFF7E2] p-4 flex flex-wrap items-center justify-between gap-4"></div>
+
+          <div>
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b-2 border-[#DFC9A4] pb-2.5 mb-3">
+              <div class="flex gap-2">
+                <button id="tabStandings" type="button" class="rounded-lg bg-[#2D1D14] px-3.5 py-1.5 text-xs sm:text-sm font-bold text-[#FFF6E0] cursor-pointer">
+                  All 40 Players Ranking
+                </button>
+                <button id="tabReview" type="button" class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-3.5 py-1.5 text-xs sm:text-sm font-bold text-[#5A3A24] hover:bg-[#F6E9CE] cursor-pointer">
+                  Review All 10 Sentences
+                </button>
+              </div>
+              <button id="btnPlayAgain" type="button" class="hk-sign-red rounded-xl px-5 py-2 text-sm font-bold hover:brightness-110 transition cursor-pointer">
+                Play Again ↻
+              </button>
+            </div>
+
+            <div id="panelStandings" class="hk-scroll max-h-[420px] overflow-y-auto rounded-xl border border-[#DBC49C] bg-[#FFFDF8]">
+              <table class="w-full text-left text-xs sm:text-sm">
+                <thead class="sticky top-0 bg-[#F3E5C8] text-[#5A3A24] border-b border-[#D8C19B]">
+                  <tr>
+                    <th class="px-3 py-2.5 font-bold w-16">Rank</th>
+                    <th class="px-3 py-2.5 font-bold">Player</th>
+                    <th class="px-3 py-2.5 font-bold">Progress</th>
+                    <th class="px-3 py-2.5 font-bold text-right">Final Score</th>
+                  </tr>
+                </thead>
+                <tbody id="lbTableBody" class="divide-y divide-[#EDE0C8]"></tbody>
+              </table>
+            </div>
+
+            <div id="panelReview" class="hidden grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Grammar & Vocabulary Reference Modal -->
+  <div id="grammarModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]">
+    <div class="hk-plaque w-full max-w-2xl max-h-[85vh] overflow-y-auto hk-scroll rounded-2xl p-5 space-y-4 animate-pop">
+      <div class="flex items-center justify-between border-b border-[#DBC49C] pb-3">
+        <div>
+          <h3 class="font-heritage text-xl font-bold text-[#2C1D14]">Unit 5 Grammar &amp; Vocabulary Guide</h3>
+          <p class="text-xs text-[#6E5544]">Old Hong Kong 100 Years Ago (Now and Then)</p>
+        </div>
+        <button id="btnCloseGrammar" type="button" class="rounded-lg border border-[#C7A46B] bg-[#FFFDF8] px-3 py-1 text-xs font-bold text-[#5A3A24] hover:bg-[#F3E5C8] cursor-pointer">
+          Close ✕
+        </button>
+      </div>
+
+      <div class="space-y-2.5 text-xs sm:text-sm">
+        <div class="rounded-xl border border-[#DFC9A4] bg-[#FFFDF8] p-3">
+          <div class="font-bold text-[#A62B22]">1. Was / Were there any / a / an ... 100 years ago?</div>
+          <p class="text-[#5A3E2B] mt-0.5">Use <strong>Was there a/an + singular noun</strong> (e.g. <em>Was there a supermarket 100 years ago?</em>) and <strong>Were there any + plural noun</strong> (e.g. <em>Were there any air-conditioners 100 years ago?</em>).</p>
+        </div>
+        <div class="rounded-xl border border-[#DFC9A4] bg-[#FFFDF8] p-3">
+          <div class="font-bold text-[#1F5B3C]">2. Yes, there was/were. / No, there wasn't/weren't.</div>
+          <p class="text-[#5A3E2B] mt-0.5">Match singular (<em>was / wasn't</em>) and plural (<em>were / weren't</em>) to the question!</p>
+        </div>
+        <div class="rounded-xl border border-[#DFC9A4] bg-[#FFFDF8] p-3">
+          <div class="font-bold text-[#8A5812]">3. Did anybody ... 100 years ago?</div>
+          <p class="text-[#5A3E2B] mt-0.5">Always use the <strong>base verb</strong> after <em>Did anybody</em> (e.g. <em>Did anybody <strong>use</strong> smartphones...?</em> / <em>Did anybody <strong>live</strong> on housing estates...?</em>).</p>
+        </div>
+        <div class="rounded-xl border border-[#DFC9A4] bg-[#FFFDF8] p-3">
+          <div class="font-bold text-[#7D1D17]">4. Nobody ... &amp; 5. Everybody ...</div>
+          <p class="text-[#5A3E2B] mt-0.5">Use the <strong>past simple verb</strong> after <em>Nobody</em> and <em>Everybody</em> (e.g. <em>Nobody <strong>drove</strong> electric cars...</em>, <em>Nobody <strong>bought</strong> food online...</em>, <em>Everybody <strong>washed</strong> clothes by hand...</em>).</p>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-[#DFC9A4] bg-[#F7ECDA] p-3">
+        <div class="text-xs font-bold uppercase tracking-wider text-[#7C4E29] mb-1.5">Unit 5 Target Vocabulary</div>
+        <div class="flex flex-wrap gap-1.5 text-xs">
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">use smartphones</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">use electronic money</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">live on housing estates</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">drive electric cars</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">work in offices</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">work in factories</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">buy food online</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">use air-conditioners</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">use microwave ovens</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">use refrigerators</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">use washing machines</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">a supermarket</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">a shopping centre</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">an airport</span>
+          <span class="rounded bg-white/90 px-2 py-0.5 border border-[#DBC49C]">a theme park</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Players Overlay Backdrop -->
+  <div id="mobileOverlay" class="hidden fixed inset-0 z-40 bg-black/50 lg:hidden"></div>
+
+  <script src="js/questions.js"></script>
+  <script src="js/sound.js"></script>
+  <script src="js/game.js"></script>
+</body>
+</html>
