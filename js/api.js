@@ -8,7 +8,7 @@
 
 window.ClassroomAPI = (() => {
   const cfg = window.GAME_CONFIG || {};
-  const DEFAULT_TIMEOUT = cfg.REQUEST_TIMEOUT_MS || 12000;
+  const DEFAULT_TIMEOUT = cfg.REQUEST_TIMEOUT_MS || 25000;
 
   function isAllowedEndpoint(url) {
     if (!url || typeof url !== "string") return false;
@@ -81,7 +81,7 @@ window.ClassroomAPI = (() => {
     return fetchWithTimeout(url, { method: "GET" });
   }
 
-  async function postAction(payload, { retries = 2 } = {}) {
+  async function postAction(payload, { retries = 2, onRetry = null } = {}) {
     const endpoint = getEndpoint();
     if (!endpoint) {
       return { ok: false, code: "NOT_CONFIGURED", error: "Google Apps Script URL is not configured in js/config.js." };
@@ -98,8 +98,8 @@ window.ClassroomAPI = (() => {
           body: JSON.stringify(payload)
         });
 
-        // Retry automatically if Apps Script LockService reports temporary BUSY under 40-student burst
         if (res && res.ok === false && res.code === "BUSY" && attempt < retries) {
+          if (typeof onRetry === "function") onRetry(attempt + 1, "Classroom busy, retrying...");
           await new Promise((r) => setTimeout(r, 450 * (attempt + 1) + Math.random() * 350));
           continue;
         }
@@ -107,6 +107,7 @@ window.ClassroomAPI = (() => {
       } catch (err) {
         lastErr = err;
         if (attempt < retries) {
+          if (typeof onRetry === "function") onRetry(attempt + 1, "Still connecting, retrying...");
           await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
           continue;
         }
@@ -115,12 +116,12 @@ window.ClassroomAPI = (() => {
     throw lastErr || new Error("Network error contacting Google Sheets leaderboard.");
   }
 
-  function joinSeat(playerNumber, clientToken) {
+  function joinSeat(playerNumber, clientToken, opts = {}) {
     return postAction({
       action: "join",
       playerNumber,
       clientToken
-    }, { retries: 2 });
+    }, { retries: 2, onRetry: opts.onRetry || null });
   }
 
   function submitQuestion({ sessionId, playerNumber, clientToken, questionId, pointsEarned, firstTry }) {

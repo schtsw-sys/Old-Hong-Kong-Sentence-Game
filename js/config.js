@@ -8,8 +8,8 @@
 // The teacher passcode lives ONLY inside Google Apps Script Script Properties (server-side).
 
 window.GAME_CONFIG = {
-  APPS_SCRIPT_URL: "https://script.google.com/macros/s/AKfycbwBkFSBwpRuLuDY7asf5LVnl7Xc5HtJokau5B56RcH1WxwADVXlP6jo38UlL_HiUVED/exec",
+  APPS_SCRIPT_URL: "https://script.google.com/macros/s/AKfycbzMS1ILMDieBf0oKHfr65F5qMTwta8OzKaIcx_Sz08JDXTBS2xazExovxFlMV39guVi/exec",
   POLL_INTERVAL_MS: 5000,
   MAX_PLAYERS: 40,
-  REQUEST_TIMEOUT_MS: 12000
+  REQUEST_TIMEOUT_MS: 25000
 };

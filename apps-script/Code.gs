@@ -2,17 +2,15 @@
  * Old Hong Kong: 100 Years Ago — Real-Time 40-Student Classroom Leaderboard Backend
  * Platform: Google Apps Script bound to a Google Sheet
  *
- * Security & Reliability Features:
- * - Atomic concurrency control via LockService.getScriptLock() for 40 simultaneous devices
- * - Per-seat claim tokens (clientToken) prevent accidental overwriting of another student's seat
- * - Per-question idempotency (completedQuestions set) prevents duplicate score submissions
- * - Session ID tracking cleanly separates classroom rounds after teacher resets
- * - CORS-safe simple requests: GET for polling, POST with text/plain JSON body (no OPTIONS preflight)
- * - Teacher-only reset via Google Sheets menu OR server-side Script Property passcode (never in frontend)
+ * Tabs managed automatically:
+ * - Scores: Live progress for Players 1–40 in the current session
+ * - Results: Clean final record saved when each player finishes Q10 (Player, Score, Time — e.g. Player 1, 1240pts, 3m24s)
+ * - History: Full archive of previous sessions when teacher resets
  */
 
 var CONFIG = {
   SCORES_SHEET: "Scores",
+  RESULTS_SHEET: "Results",
   HISTORY_SHEET: "History",
   MAX_PLAYERS: 40,
   TOTAL_QUESTIONS: 10,
@@ -34,7 +32,16 @@ var SCORES_HEADERS = [
   "Status",
   "StartedAt",
   "UpdatedAt",
-  "FinishedAt"
+  "FinishedAt",
+  "TimeTaken"
+];
+
+var RESULTS_HEADERS = [
+  "Player",
+  "Score",
+  "Time",
+  "SessionId",
+  "CompletedAt"
 ];
 
 var HISTORY_HEADERS = [
@@ -46,7 +53,8 @@ var HISTORY_HEADERS = [
   "FirstTryCount",
   "Status",
   "StartedAt",
-  "FinishedAt"
+  "FinishedAt",
+  "TimeTaken"
 ];
 
 // ==================== GOOGLE SHEETS TEACHER MENU ====================
@@ -58,8 +66,9 @@ function onOpen() {
     .addSeparator()
     .addItem("2. Start New Session (Reset All Scores)", "menuResetAllScores")
     .addItem("3. Release Single Player Seat (1–40)", "menuReleaseSeat")
+    .addItem("4. Clear Results Sheet", "menuClearResults")
     .addSeparator()
-    .addItem("4. Set / Change Teacher Web Passcode", "menuSetTeacherPasscode")
+    .addItem("5. Set / Change Teacher Web Passcode", "menuSetTeacherPasscode")
     .addToUi();
 }
 
@@ -68,7 +77,7 @@ function menuSetupSheets() {
   const sessionId = getOrCreateSessionId_();
   SpreadsheetApp.getUi().alert(
     "Setup Complete",
-    "The 'Scores' and 'History' tabs are ready.\nActive Session ID: " + sessionId,
+    "The 'Scores', 'Results', and 'History' tabs are ready.\nActive Session ID: " + sessionId,
     SpreadsheetApp.getUi().ButtonSet.OK
   );
 }
@@ -77,7 +86,7 @@ function menuResetAllScores() {
   const ui = SpreadsheetApp.getUi();
   const resp = ui.alert(
     "Start New Classroom Session?",
-    "This will archive current scores to the 'History' tab, clear all 40 seats, and generate a new Session ID.",
+    "This will archive current scores to 'History', clear all 40 seats in 'Scores', and generate a new Session ID.\n(Completed rows in 'Results' are preserved for your records.)",
     ui.ButtonSet.YES_NO
   );
   if (resp !== ui.Button.YES) return;
@@ -112,6 +121,31 @@ function menuReleaseSeat() {
   try {
     releaseSeatInternal_(num);
     ui.alert("Seat Released", "Player " + num + " has been cleared.", ui.ButtonSet.OK);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function menuClearResults() {
+  const ui = SpreadsheetApp.getUi();
+  const resp = ui.alert(
+    "Clear Results Sheet?",
+    "This will delete all saved final rows in the 'Results' tab (keeping the header row).",
+    ui.ButtonSet.YES_NO
+  );
+  if (resp !== ui.Button.YES) return;
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(CONFIG.LOCK_TIMEOUT_MS);
+  try {
+    ensureSheets_();
+    const results = getResultsSheet_();
+    const lastRow = results.getLastRow();
+    if (lastRow > 1) {
+      results.deleteRows(2, lastRow - 1);
+    }
+    SpreadsheetApp.flush();
+    ui.alert("Results Cleared", "All data rows in the 'Results' tab have been cleared.", ui.ButtonSet.OK);
   } finally {
     lock.releaseLock();
   }
@@ -257,17 +291,15 @@ function handleJoin_(payload) {
 
   const sessionId = getOrCreateSessionId_();
   const sheet = getScoresSheet_();
-  const rowIndex = playerNumber + 1; // Row 1 is header, Row 2..41 = Player 1..40
+  const rowIndex = playerNumber + 1;
   const row = sheet.getRange(rowIndex, 1, 1, SCORES_HEADERS.length).getValues()[0];
 
   const existingSession = String(row[1] || "").trim();
   const existingToken = String(row[2] || "").trim();
   const nowIso = new Date().toISOString();
 
-  // If seat is already claimed in this active session
   if (existingSession === sessionId && existingToken) {
     if (existingToken === clientToken) {
-      // Same device/browser resuming its own seat safely
       const resumedPlayer = rowToPublicPlayer_(row, true);
       return {
         ok: true,
@@ -286,7 +318,6 @@ function handleJoin_(payload) {
     };
   }
 
-  // Claim fresh seat for this session
   const newRow = [
     playerNumber,
     sessionId,
@@ -298,6 +329,7 @@ function handleJoin_(payload) {
     "playing",
     nowIso,
     nowIso,
+    "",
     ""
   ];
   sheet.getRange(rowIndex, 1, 1, SCORES_HEADERS.length).setValues([newRow]);
@@ -373,7 +405,6 @@ function handleSubmit_(payload) {
   const nowIso = new Date().toISOString();
   const completedList = parseCompletedQuestions_(row[5]);
   if (completedList.indexOf(questionId) !== -1) {
-    // Idempotent duplicate submission protection: never double-add points
     return {
       ok: true,
       duplicate: true,
@@ -384,15 +415,21 @@ function handleSubmit_(payload) {
     };
   }
 
+  const wasAlreadyFinished = String(row[7] || "") === "finished" || completedList.length >= CONFIG.TOTAL_QUESTIONS;
+
   completedList.push(questionId);
   completedList.sort(function (a, b) { return a - b; });
 
   const newScore = (Number(row[3]) || 0) + pointsEarned;
   const newQuestionsCompleted = completedList.length;
   const newFirstTryCount = (Number(row[6]) || 0) + (firstTry ? 1 : 0);
+  const startedAt = String(row[8] || nowIso);
   const isFinished = newQuestionsCompleted >= CONFIG.TOTAL_QUESTIONS;
   const newStatus = isFinished ? "finished" : "playing";
-  const finishedAt = isFinished ? (row[10] || nowIso) : "";
+  const finishedAt = isFinished ? (String(row[10] || "") || nowIso) : "";
+  const timeTaken = isFinished
+    ? (String(row[11] || "") || formatDuration_(startedAt, finishedAt))
+    : "";
 
   const updatedRow = [
     playerNumber,
@@ -403,12 +440,20 @@ function handleSubmit_(payload) {
     completedList.join(","),
     newFirstTryCount,
     newStatus,
-    row[8] || nowIso,
+    startedAt,
     nowIso,
-    finishedAt
+    finishedAt,
+    timeTaken
   ];
 
   sheet.getRange(rowIndex, 1, 1, SCORES_HEADERS.length).setValues([updatedRow]);
+
+  // When the student finishes all 10 questions, save a clean summary row to the 'Results' tab:
+  // e.g. Player 1 | 1240pts | 3m24s | <sessionId> | <completedAt>
+  if (isFinished && !wasAlreadyFinished) {
+    recordFinalResult_(sessionId, playerNumber, newScore, timeTaken, finishedAt);
+  }
+
   SpreadsheetApp.flush();
 
   return {
@@ -473,17 +518,27 @@ function handleTeacherReset_(payload) {
 
 function ensureSheets_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  // 1. Live Scores tab (40 rows)
   let scores = ss.getSheetByName(CONFIG.SCORES_SHEET);
   if (!scores) {
     scores = ss.insertSheet(CONFIG.SCORES_SHEET);
   }
   const headerRange = scores.getRange(1, 1, 1, SCORES_HEADERS.length);
-  if (String(headerRange.getValues()[0][0] || "") !== SCORES_HEADERS[0]) {
+  const currentHeaders = headerRange.getValues()[0];
+  let headersNeedUpdate = false;
+  for (let h = 0; h < SCORES_HEADERS.length; h++) {
+    if (String(currentHeaders[h] || "") !== SCORES_HEADERS[h]) {
+      headersNeedUpdate = true;
+      break;
+    }
+  }
+  if (headersNeedUpdate) {
     headerRange.setValues([SCORES_HEADERS]);
     headerRange.setFontWeight("bold");
     scores.setFrozenRows(1);
   }
-  // Ensure 40 seat rows exist with PlayerNumber column pre-filled (1..40)
+
   const existingNums = scores.getRange(2, 1, CONFIG.MAX_PLAYERS, 1).getValues();
   let needsInit = false;
   for (let i = 0; i < CONFIG.MAX_PLAYERS; i++) {
@@ -495,7 +550,7 @@ function ensureSheets_() {
   if (needsInit) {
     const blankRows = [];
     for (let i = 1; i <= CONFIG.MAX_PLAYERS; i++) {
-      blankRows.push([i, "", "", 0, 0, "", 0, "", "", "", ""]);
+      blankRows.push([i, "", "", 0, 0, "", 0, "", "", "", "", ""]);
     }
     scores.getRange(2, 1, CONFIG.MAX_PLAYERS, SCORES_HEADERS.length).setValues(blankRows);
   }
@@ -503,11 +558,33 @@ function ensureSheets_() {
   if (typeof completedCol.setNumberFormat === "function") {
     completedCol.setNumberFormat("@");
   }
+  const timeCol = scores.getRange(2, 12, CONFIG.MAX_PLAYERS, 1);
+  if (typeof timeCol.setNumberFormat === "function") {
+    timeCol.setNumberFormat("@");
+  }
 
+  // 2. Final Results tab: Player | Score | Time | SessionId | CompletedAt
+  let results = ss.getSheetByName(CONFIG.RESULTS_SHEET);
+  if (!results) {
+    results = ss.insertSheet(CONFIG.RESULTS_SHEET);
+  }
+  const resHeaderRange = results.getRange(1, 1, 1, RESULTS_HEADERS.length);
+  if (String(resHeaderRange.getValues()[0][0] || "") !== RESULTS_HEADERS[0]) {
+    resHeaderRange.setValues([RESULTS_HEADERS]);
+    resHeaderRange.setFontWeight("bold");
+    results.setFrozenRows(1);
+  }
+
+  // 3. History archive tab
   let history = ss.getSheetByName(CONFIG.HISTORY_SHEET);
   if (!history) {
     history = ss.insertSheet(CONFIG.HISTORY_SHEET);
-    history.getRange(1, 1, 1, HISTORY_HEADERS.length).setValues([HISTORY_HEADERS]).setFontWeight("bold");
+  }
+  const histHeaderRange = history.getRange(1, 1, 1, HISTORY_HEADERS.length);
+  const histHeaders = histHeaderRange.getValues()[0];
+  if (String(histHeaders[0] || "") !== HISTORY_HEADERS[0] || String(histHeaders[HISTORY_HEADERS.length - 1] || "") !== HISTORY_HEADERS[HISTORY_HEADERS.length - 1]) {
+    histHeaderRange.setValues([HISTORY_HEADERS]);
+    histHeaderRange.setFontWeight("bold");
     history.setFrozenRows(1);
   }
 }
@@ -516,8 +593,54 @@ function getScoresSheet_() {
   return SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.SCORES_SHEET);
 }
 
+function getResultsSheet_() {
+  return SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.RESULTS_SHEET);
+}
+
 function getHistorySheet_() {
   return SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.HISTORY_SHEET);
+}
+
+function recordFinalResult_(sessionId, playerNumber, score, timeFormatted, finishedAtIso) {
+  const results = getResultsSheet_();
+  const playerLabel = "Player " + playerNumber;
+  const lastRow = results.getLastRow();
+
+  // Deduplication guard: never write a duplicate final result for the same (sessionId, player)
+  if (lastRow > 1) {
+    const existing = results.getRange(2, 1, lastRow - 1, 4).getValues();
+    for (let i = 0; i < existing.length; i++) {
+      if (String(existing[i][0] || "") === playerLabel && String(existing[i][3] || "") === sessionId) {
+        return;
+      }
+    }
+  }
+
+  const targetRow = lastRow + 1;
+  const range = results.getRange(targetRow, 1, 1, RESULTS_HEADERS.length);
+  if (typeof range.setNumberFormat === "function") {
+    range.setNumberFormat("@");
+  }
+  range.setValues([[
+    playerLabel,
+    score + "pts",
+    timeFormatted,
+    sessionId,
+    finishedAtIso
+  ]]);
+}
+
+function formatDuration_(startedAtIso, finishedAtIso) {
+  const startMs = Date.parse(startedAtIso);
+  const endMs = Date.parse(finishedAtIso);
+  let totalSec = 1;
+  if (!isNaN(startMs) && !isNaN(endMs) && endMs >= startMs) {
+    totalSec = Math.max(1, Math.round((endMs - startMs) / 1000));
+  }
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  const secStr = secs < 10 ? "0" + secs : String(secs);
+  return mins + "m" + secStr + "s";
 }
 
 function getOrCreateSessionId_() {
@@ -563,7 +686,8 @@ function resetAllScoresInternal_() {
         Number(r[6]) || 0,
         r[7] || "playing",
         r[8] || "",
-        r[10] || ""
+        r[10] || "",
+        r[11] || ""
       ]);
     }
   }
@@ -573,7 +697,7 @@ function resetAllScoresInternal_() {
 
   const cleared = [];
   for (let i = 1; i <= CONFIG.MAX_PLAYERS; i++) {
-    cleared.push([i, "", "", 0, 0, "", 0, "", "", "", ""]);
+    cleared.push([i, "", "", 0, 0, "", 0, "", "", "", "", ""]);
   }
   scores.getRange(2, 1, CONFIG.MAX_PLAYERS, SCORES_HEADERS.length).setValues(cleared);
 
@@ -587,7 +711,7 @@ function releaseSeatInternal_(playerNumber) {
   const scores = getScoresSheet_();
   const rowIndex = playerNumber + 1;
   scores.getRange(rowIndex, 1, 1, SCORES_HEADERS.length).setValues([
-    [playerNumber, "", "", 0, 0, "", 0, "", "", "", ""]
+    [playerNumber, "", "", 0, 0, "", 0, "", "", "", "", ""]
   ]);
   SpreadsheetApp.flush();
 }
@@ -614,6 +738,12 @@ function readLeaderboard_(sessionId) {
 }
 
 function rowToPublicPlayer_(row, includeCompletedIds) {
+  const finished = String(row[7] || "") === "finished" || Number(row[4]) >= CONFIG.TOTAL_QUESTIONS;
+  const startedAt = String(row[8] || "");
+  const finishedAt = String(row[10] || "");
+  const storedTime = String(row[11] || "");
+  const timeTaken = storedTime || (finished && startedAt && finishedAt ? formatDuration_(startedAt, finishedAt) : "");
+
   const obj = {
     playerNumber: Number(row[0]),
     name: "Player " + Number(row[0]),
@@ -621,10 +751,11 @@ function rowToPublicPlayer_(row, includeCompletedIds) {
     questionsCompleted: Number(row[4]) || 0,
     firstTryCount: Number(row[6]) || 0,
     status: String(row[7] || "playing"),
-    finished: String(row[7] || "") === "finished" || Number(row[4]) >= CONFIG.TOTAL_QUESTIONS,
-    startedAt: String(row[8] || ""),
+    finished: finished,
+    startedAt: startedAt,
     updatedAt: String(row[9] || ""),
-    finishedAt: String(row[10] || "")
+    finishedAt: finishedAt,
+    timeTaken: timeTaken
   };
   if (includeCompletedIds) {
     obj.completedQuestionIds = parseCompletedQuestions_(row[5]);
