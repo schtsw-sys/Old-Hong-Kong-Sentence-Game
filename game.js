@@ -1117,7 +1117,7 @@
           : `${totalFinished} of ${totalActive} Participating Students Finished • Live 5s Updates`;
       $("lbLiveSubtext").textContent =
         totalActive > 0 && totalFinished === totalActive
-          ? "Tim, May & Ah Ming applaud every time-traveler in the class!"
+          ? "Shu Shu, Sic Sic & Chan Li applaud every time-traveler in the class!"
           : "Leaderboard refreshes automatically every 5 seconds as remaining classmates finish.";
     }
 
@@ -1183,7 +1183,7 @@
 
       summaryEl.innerHTML = `
         <div class="flex items-center gap-3">
-          <img src="${GAME_IMAGES.charAhMing}" alt="Ah Ming" class="h-14 w-14 rounded-full border-2 border-[#A62B22] object-cover" />
+          <img src="${GAME_IMAGES.charAhMing}" alt="Chan Li" class="h-14 w-14 rounded-full border-2 border-[#A62B22] object-cover" />
           <div>
             <div class="text-xs font-bold uppercase tracking-wider text-[#8A5812]">Your Final Result (Saved to Google Sheets)</div>
             <div class="font-heritage text-lg sm:text-xl font-bold text-[#2C1D14]">
